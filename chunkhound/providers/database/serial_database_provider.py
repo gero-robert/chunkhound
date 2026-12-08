@@ -59,12 +59,8 @@ class SerialDatabaseProvider(ABC):
         # Create serial executor for all database operations.
         # Timeout comes from DatabaseConfig (JSON/env/CLI); None keeps the
         # built-in per-operation defaults (30s normal, 660s compaction).
-        execute_timeout = (
-            config.execute_timeout_seconds if config is not None else None
-        )
-        self._executor = SerialDatabaseExecutor(
-            execute_timeout_seconds=execute_timeout
-        )
+        execute_timeout = config.execute_timeout_seconds if config is not None else None
+        self._executor = SerialDatabaseExecutor(execute_timeout_seconds=execute_timeout)
 
         # Service layer components
         self._indexing_coordinator: IndexingCoordinator | None = None
@@ -133,8 +129,9 @@ class SerialDatabaseProvider(ABC):
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
 
-            # Initialize shared service instances for performance
-            self._initialize_shared_instances()
+            # A sibling connection must not replace the process-wide provider.
+            if not getattr(self, "_chunkhound_skip_shared_instances", False):
+                self._initialize_shared_instances()
 
             logger.info(f"{self.__class__.__name__} initialization complete")
 
@@ -305,6 +302,7 @@ class SerialDatabaseProvider(ABC):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search if supported."""
         if not hasattr(self, "_executor_search_semantic"):
@@ -319,6 +317,7 @@ class SerialDatabaseProvider(ABC):
             offset,
             threshold,
             path_filter,
+            raise_on_error,
         )
 
     def search_regex(
@@ -327,13 +326,14 @@ class SerialDatabaseProvider(ABC):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search if supported (synchronous)."""
         if not hasattr(self, "_executor_search_regex"):
             return [], {"error": "Regex search not supported by this provider"}
 
         return self._execute_in_db_thread_sync(
-            "search_regex", pattern, page_size, offset, path_filter
+            "search_regex", pattern, page_size, offset, path_filter, raise_on_error
         )
 
     async def search_regex_async(
@@ -342,13 +342,19 @@ class SerialDatabaseProvider(ABC):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Async variant of search_regex."""
         if not hasattr(self, "_executor_search_regex"):
             return [], {"error": "Regex search not supported by this provider"}
 
         return await self._execute_in_db_thread(
-            "search_regex", pattern, page_size, offset, path_filter
+            "search_regex",
+            pattern,
+            page_size,
+            offset,
+            path_filter,
+            raise_on_error,
         )
 
     async def get_chunk_similarities_async(
@@ -447,9 +453,9 @@ class SerialDatabaseProvider(ABC):
         Rust handover's disconnect queues behind it and runs after the commit.
         Providers without transactions run the same steps plain.
         """
-        transactional = hasattr(
-            self, "_executor_begin_transaction"
-        ) and not state.get("transaction_active", False)
+        transactional = hasattr(self, "_executor_begin_transaction") and not state.get(
+            "transaction_active", False
+        )
         if transactional:
             self._executor_begin_transaction(conn, state)
         try:

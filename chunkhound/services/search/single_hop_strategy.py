@@ -45,6 +45,7 @@ class SingleHopStrategy:
         provider: str,
         model: str,
         path_filter: str | None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform standard single-hop semantic search.
 
@@ -68,15 +69,19 @@ class SingleHopStrategy:
         query_vector = query_results[0]
 
         # Perform vector similarity search
-        results, pagination = self._db.search_semantic(
-            query_embedding=query_vector,
-            provider=provider,
-            model=model,
-            page_size=page_size,
-            offset=offset,
-            threshold=threshold,
-            path_filter=path_filter,
-        )
+        search_kwargs: dict[str, Any] = {
+            "query_embedding": query_vector,
+            "provider": provider,
+            "model": model,
+            "page_size": page_size,
+            "offset": offset,
+            "threshold": threshold,
+            "path_filter": path_filter,
+        }
+        # Omit the flag when false so test fakes keep today's call shape.
+        if raise_on_error:
+            search_kwargs["raise_on_error"] = True
+        results, pagination = self._db.search_semantic(**search_kwargs)
 
         logger.info(f"Standard semantic search completed: {len(results)} results found")
         return results, pagination

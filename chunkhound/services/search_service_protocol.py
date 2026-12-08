@@ -17,6 +17,7 @@ class SearchServiceProtocol(Protocol):
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
     def search_regex(
@@ -34,6 +35,7 @@ class SearchServiceProtocol(Protocol):
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
     async def search_hybrid(

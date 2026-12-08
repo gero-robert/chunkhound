@@ -65,6 +65,7 @@ class SearchService(BaseService):
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic search using vector similarity.
 
@@ -84,7 +85,8 @@ class SearchService(BaseService):
                 (e.g., 'src/', 'tests/')
             force_strategy: Optional strategy override ('single_hop', 'multi_hop')
             time_limit: Optional time limit for multi-hop expansion (default: 5.0s)
-            result_limit: Optional result limit for multi-hop expansion (default: 500, None = unlimited)
+            result_limit: Optional result limit for multi-hop expansion
+                (default: 500, None = unlimited)
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -104,7 +106,9 @@ class SearchService(BaseService):
             search_provider = provider or embedding_provider.name
             search_model = model or embedding_provider.model
 
-            # logger.debug(f"Search using provider='{search_provider}', model='{search_model}'")
+            # logger.debug(
+            #     f"Search using provider='{search_provider}', model='{search_model}'"
+            # )
 
             # Choose search strategy based on force_strategy or provider capabilities
             use_multi_hop = False
@@ -127,35 +131,36 @@ class SearchService(BaseService):
                     and embedding_provider.supports_reranking()
                 ):
                     logger.warning(
-                        "Multi-hop strategy requested but provider doesn't support reranking, falling back to single-hop"
+                        "Multi-hop strategy requested but provider doesn't "
+                        "support reranking, falling back to single-hop"
                     )
                     use_multi_hop = False
 
+            strategy_kwargs: dict[str, Any] = {
+                "query": query,
+                "page_size": page_size,
+                "offset": offset,
+                "threshold": threshold,
+                "provider": search_provider,
+                "model": search_model,
+                "path_filter": path_filter,
+            }
+            # Fakes used by strategy tests do not accept the flag unless it is set.
+            if raise_on_error:
+                strategy_kwargs["raise_on_error"] = True
             if use_multi_hop:
                 logger.debug(f"Using multi-hop search with reranking for: '{query}'")
                 assert self._multi_hop_strategy is not None
                 results, pagination = await self._multi_hop_strategy.search(
-                    query=query,
-                    page_size=page_size,
-                    offset=offset,
-                    threshold=threshold,
-                    provider=search_provider,
-                    model=search_model,
-                    path_filter=path_filter,
                     time_limit=time_limit,
                     result_limit=result_limit,
+                    **strategy_kwargs,
                 )
             else:
                 logger.debug(f"Using standard semantic search for: '{query}'")
                 assert self._single_hop_strategy is not None
                 results, pagination = await self._single_hop_strategy.search(
-                    query=query,
-                    page_size=page_size,
-                    offset=offset,
-                    threshold=threshold,
-                    provider=search_provider,
-                    model=search_model,
-                    path_filter=path_filter,
+                    **strategy_kwargs
                 )
 
             # Enhance results with additional metadata
@@ -222,6 +227,7 @@ class SearchService(BaseService):
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content (asynchronous).
 
@@ -246,12 +252,15 @@ class SearchService(BaseService):
             logger.debug(f"Performing async regex search for pattern: '{pattern}'")
 
             # Perform async regex search
-            results, pagination = await self._db.search_regex_async(
-                pattern=pattern,
-                page_size=page_size,
-                offset=offset,
-                path_filter=path_filter,
-            )
+            regex_kwargs: dict[str, Any] = {
+                "pattern": pattern,
+                "page_size": page_size,
+                "offset": offset,
+                "path_filter": path_filter,
+            }
+            if raise_on_error:
+                regex_kwargs["raise_on_error"] = True
+            results, pagination = await self._db.search_regex_async(**regex_kwargs)
 
             # Score by cosine similarity before enhancement so similarity_percentage
             # is populated by the result enhancer.
@@ -299,7 +308,7 @@ class SearchService(BaseService):
         provider: str,
         model: str,
     ) -> dict[int, float]:
-        """Batch cosine similarity between a query embedding and stored chunk embeddings."""
+        """Batch cosine similarity for a query embedding and stored chunks."""
         return await self._db.get_chunk_similarities_async(
             chunk_ids, query_embedding, provider, model
         )

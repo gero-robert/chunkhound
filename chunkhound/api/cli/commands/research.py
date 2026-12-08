@@ -12,6 +12,7 @@ from chunkhound.database_factory import DatabaseServices, create_services
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.llm_manager import LLMManager
 from chunkhound.mcp_server.tools import deep_research_impl
+from chunkhound.workspace.open import classify_cli_database
 
 from ..utils.provider_setup import setup_embedding_manager, setup_llm_manager
 from ..utils.rich_output import RichOutputFormatter
@@ -19,7 +20,7 @@ from ..utils.tree_progress import TreeProgressDisplay
 
 
 async def run_research(
-    services: DatabaseServices,
+    services: DatabaseServices | None,
     embedding_manager: EmbeddingManager,
     llm_manager: LLMManager | None,
     query: str,
@@ -31,6 +32,10 @@ async def run_research(
     last_n_commits: int | None = None,
     vector_source: str = "diff",
     previous_query: str | None = None,
+    scope: str | None = None,
+    group: str | None = None,
+    repos: list[str] | None = None,
+    expand: bool = False,
 ) -> None:
     """Run deep_research_impl with TreeProgressDisplay and print result.
 
@@ -58,6 +63,10 @@ async def run_research(
                 last_n_commits=last_n_commits,
                 vector_source=vector_source,
                 previous_query=previous_query,
+                scope=scope,  # type: ignore[arg-type]
+                group=group,
+                repos=repos,
+                expand=expand,
             )
             answer = result.get(
                 "answer",
@@ -81,31 +90,46 @@ async def research_command(args: argparse.Namespace, config: Config) -> None:
     """
     formatter = RichOutputFormatter(verbose=args.verbose)
 
-    try:
-        db_path = verify_database_exists(config)
-    except (ValueError, FileNotFoundError) as e:
-        formatter.error(str(e))
-        sys.exit(1)
+    # Catalog resolution happens before verify_database_exists, which mkdirs.
+    action = await classify_cli_database(config)
+    services = None
+    db_path = None
+    if action.kind in ("no_catalog", "open"):
+        try:
+            db_path = verify_database_exists(config)
+        except (ValueError, FileNotFoundError) as e:
+            formatter.error(str(e))
+            sys.exit(1)
 
     embedding_manager = setup_embedding_manager(formatter, config)
     llm_manager = setup_llm_manager(formatter, config)
 
     # Registry is configured in create_services().
     # Avoid double configuration here — opening the DB twice causes a self-lock.
-    try:
-        services = create_services(
-            db_path=db_path, config=config, embedding_manager=embedding_manager
-        )
-    except Exception as e:
-        formatter.error(f"Failed to initialize services: {e}")
-        sys.exit(1)
+    if db_path is not None:
+        try:
+            services = create_services(
+                db_path=db_path, config=config, embedding_manager=embedding_manager
+            )
+        except Exception as e:
+            formatter.error(f"Failed to initialize services: {e}")
+            sys.exit(1)
 
     await run_research(
-        services, embedding_manager, llm_manager,
-        args.query, args.path_filter, config, formatter,
+        services,
+        embedding_manager,
+        llm_manager,
+        args.query,
+        args.path_filter,
+        config,
+        formatter,
         commit_range=getattr(args, "commit_range", None),
         commit_hash=getattr(args, "commit_hash", None),
         last_n_commits=getattr(args, "last_n_commits", None),
         vector_source=getattr(args, "vector_source", "diff"),
         previous_query=args.previous_query or None,
+        scope=getattr(args, "scope", None),
+        group=getattr(args, "group", None),
+        repos=getattr(args, "repos", None),
+        expand=bool(getattr(args, "expand", False)),
     )

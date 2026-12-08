@@ -22,6 +22,7 @@ from chunkhound.providers.database.serial_database_provider import (
     SerialDatabaseProvider,
 )
 from chunkhound.utils.chunk_hashing import generate_chunk_id
+from chunkhound.utils.path_filter import normalize_path_filter, path_matches_filter
 
 # Type hinting only
 if TYPE_CHECKING:
@@ -135,7 +136,9 @@ def _deserialize_metadata(metadata_json: str | float | None) -> dict:
 
     Handles pandas NaN values (float) which represent NULL string fields.
     """
-    if metadata_json is None or (isinstance(metadata_json, float) and np.isnan(metadata_json)):
+    if metadata_json is None or (
+        isinstance(metadata_json, float) and np.isnan(metadata_json)
+    ):
         return {}
     if isinstance(metadata_json, str):
         return json.loads(metadata_json)
@@ -380,10 +383,14 @@ class LanceDBProvider(SerialDatabaseProvider):
             # Migrate: add skip_reason column to existing tables
             if "skip_reason" not in self._files_table.schema.names:
                 try:
-                    self._files_table.add_columns({"skip_reason": "cast(null as varchar)"})
+                    self._files_table.add_columns(
+                        {"skip_reason": "cast(null as varchar)"}
+                    )
                     logger.info("Migrated files table: added skip_reason column")
                 except Exception as e:
-                    logger.warning(f"Could not add skip_reason column to files table: {e}")
+                    logger.warning(
+                        f"Could not add skip_reason column to files table: {e}"
+                    )
         except Exception:
             # Table doesn't exist, create it
             # Create table using PyArrow schema
@@ -613,9 +620,7 @@ class LanceDBProvider(SerialDatabaseProvider):
             )
             return file_data["id"]
 
-    def list_file_paths_under_directory(
-        self, directory_prefix: str
-    ) -> list[str]:
+    def list_file_paths_under_directory(self, directory_prefix: str) -> list[str]:
         return cast(
             list[str],
             self._execute_in_db_thread_sync(
@@ -855,7 +860,14 @@ class LanceDBProvider(SerialDatabaseProvider):
         """Upsert a file record with skip_reason to prevent re-scanning on next run."""
         self._execute_in_db_thread_sync(
             "record_skipped_file",
-            path, name, extension, size, mtime, language, content_hash, skip_reason,
+            path,
+            name,
+            extension,
+            size,
+            mtime,
+            language,
+            content_hash,
+            skip_reason,
         )
 
     def _executor_record_skipped_file(
@@ -878,7 +890,9 @@ class LanceDBProvider(SerialDatabaseProvider):
         # Preserve existing id so chunks.file_id references are not orphaned
         # when a previously-indexed file transitions to skipped.
         try:
-            existing = self._files_table.search().where(f"path = '{path}'").limit(1).to_list()
+            existing = (
+                self._files_table.search().where(f"path = '{path}'").limit(1).to_list()
+            )
             file_id = existing[0]["id"] if existing else int(time.time() * 1000000)
         except Exception:
             file_id = int(time.time() * 1000000)
@@ -1883,12 +1897,13 @@ class LanceDBProvider(SerialDatabaseProvider):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_semantic - runs in DB thread."""
+        del raise_on_error  # Lance already re-raises; the flag is for DuckDB.
         if self._chunks_table is None:
             raise RuntimeError("Chunks table not initialized")
 
-        # Validate embeddings exist for this provider/model
         try:
             chunks_count = self._chunks_table.count_rows()
             if chunks_count == 0:
@@ -1899,107 +1914,95 @@ class LanceDBProvider(SerialDatabaseProvider):
                     "total": 0,
                 }
 
-            # Check if any chunks have embeddings for this provider/model
-            try:
-                sample_chunks = self._chunks_table.head(
-                    min(100, chunks_count)
-                ).to_pandas()
-                # Handle embeddings that are lists - also exclude zero vectors
-                embeddings_mask = sample_chunks["embedding"].apply(_has_valid_embedding)
-            except Exception as data_error:
-                logger.error(
-                    f"LanceDB data corruption detected during semantic search: {data_error}"
-                )
-                return [], {
-                    "offset": offset,
-                    "page_size": 0,
-                    "has_more": False,
-                    "total": 0,
-                }
-            embeddings_exist = (
-                embeddings_mask
-                & (sample_chunks["provider"] == provider)
-                & (sample_chunks["model"] == model)
-            ).any()
-
-            if not embeddings_exist:
-                logger.warning(
-                    f"No embeddings found for provider={provider}, model={model}"
-                )
-                return [], {
-                    "offset": offset,
-                    "page_size": 0,
-                    "has_more": False,
-                    "total": 0,
-                }
-
-            # Perform vector search with explicit vector column name
-            query = self._chunks_table.search(
-                query_embedding, vector_column_name="embedding"
+            where = (
+                f"provider = '{provider}' AND model = '{model}' "
+                "AND embedding IS NOT NULL"
             )
-            query = query.where(
-                f"provider = '{provider}' AND model = '{model}' AND embedding IS NOT NULL"
-            )
-            query = query.limit(page_size + offset)
-
-            if threshold:
-                query = query.where(f"_distance <= {threshold}")
-
             if path_filter:
-                # Join with files table to filter by path
-                pass  # Would need more complex query joining with files table
+                if self._files_table is None:
+                    raise RuntimeError("Files table not initialized")
+                normalized = normalize_path_filter(path_filter)
+                if normalized is not None:
+                    rows = self._files_table.search().to_list()
+                    file_ids = [
+                        int(row["id"])
+                        for row in rows
+                        if path_matches_filter(str(row.get("path") or ""), normalized)
+                    ]
+                    if not file_ids:
+                        return [], {
+                            "offset": offset,
+                            "page_size": 0,
+                            "has_more": False,
+                            "total": 0,
+                        }
+                    id_list = ",".join(str(file_id) for file_id in file_ids)
+                    where += f" AND file_id IN ({id_list})"
 
-            results = query.to_list()
+            # A fragment duplicate can occupy the extra slot, so keep fetching
+            # until unique ids cover the page plus one or the scan runs out.
+            # _distance exists only on query results. A zero threshold is real:
+            # `if threshold` would skip it, and WHERE rejects the column.
+            need = offset + page_size
+            fetch_limit = need + 1
+            unique: list[dict[str, Any]] = []
+            while True:
+                query = self._chunks_table.search(
+                    query_embedding, vector_column_name="embedding"
+                ).where(where, prefilter=True)
+                raw = query.limit(fetch_limit).to_list()
+                unique = _deduplicate_by_id(raw)
+                if threshold is not None:
+                    within = [
+                        row
+                        for row in unique
+                        if float(row.get("_distance") or 0.0) <= threshold
+                    ]
+                    farther = len(within) < len(unique)
+                    if len(within) > need or farther or len(raw) < fetch_limit:
+                        unique = within
+                        break
+                elif len(unique) > need or len(raw) < fetch_limit:
+                    break
+                fetch_limit += max((need + 1) - len(unique), 1)
 
-            # Deduplicate across fragments (safety net for fragment-induced duplicates)
-            results = _deduplicate_by_id(results)
-
-            # Apply offset manually since LanceDB doesn't have native offset
-            paginated_results = results[offset : offset + page_size]
-
-            # Format results to match DuckDB output and exclude raw embeddings
+            paginated_results = unique[offset : offset + page_size]
             file_map = self._fetch_file_paths_by_ids(
                 [r.get("file_id") for r in paginated_results if "file_id" in r]
             )
             formatted_results = []
             for result in paginated_results:
-                # Get file path from cached batch lookup
                 file_path = file_map.get(result.get("file_id"), "")
-
-                # Convert _distance to similarity (1 - distance for cosine)
                 similarity = (
                     1.0 - result.get("_distance", 0.0) if "_distance" in result else 1.0
                 )
-
-                # Format the result to match DuckDB's output
-                formatted_result = {
-                    "chunk_id": result["id"],
-                    "symbol": result.get("name", ""),
-                    "content": result.get("content", ""),
-                    "chunk_type": result.get("chunk_type", ""),
-                    "start_line": result.get("start_line", 0),
-                    "end_line": result.get("end_line", 0),
-                    "file_path": file_path,  # Keep stored format
-                    "language": result.get("language", ""),
-                    "similarity": similarity,
-                    "metadata": _deserialize_metadata(result.get("metadata")),
-                }
-                formatted_results.append(formatted_result)
+                formatted_results.append(
+                    {
+                        "chunk_id": result["id"],
+                        "symbol": result.get("name", ""),
+                        "content": result.get("content", ""),
+                        "chunk_type": result.get("chunk_type", ""),
+                        "start_line": result.get("start_line", 0),
+                        "end_line": result.get("end_line", 0),
+                        "file_path": file_path,
+                        "language": result.get("language", ""),
+                        "similarity": similarity,
+                        "metadata": _deserialize_metadata(result.get("metadata")),
+                    }
+                )
 
             pagination = {
                 "offset": offset,
                 "page_size": len(paginated_results),
-                "has_more": len(results) > offset + page_size,
-                "total": len(results),
+                "has_more": len(unique) > need,
+                "total": len(unique),
             }
-
             return formatted_results, pagination
 
         except Exception as e:
             logger.error(
                 f"Error in semantic search with provider={provider}, model={model}: {e}"
             )
-            # Re-raise the error instead of silently returning empty results
             raise RuntimeError(f"Semantic search failed: {e}") from e
 
     def find_similar_chunks(
@@ -2165,6 +2168,7 @@ class LanceDBProvider(SerialDatabaseProvider):
         page_size: int,
         offset: int,
         path_filter: str | None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_regex - runs in DB thread."""
         if not self._chunks_table or not self._files_table:

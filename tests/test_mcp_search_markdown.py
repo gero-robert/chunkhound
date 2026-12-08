@@ -59,15 +59,44 @@ def _pagination(
 
 class TestFormatSearchResultsMarkdown:
 
-    def _fmt(self, results: list, pagination: dict | None = None, search_type: str = "regex") -> str:
+    def _fmt(
+        self,
+        results: list,
+        pagination: dict | None = None,
+        search_type: str = "regex",
+        repos: dict | None = None,
+    ) -> str:
         from chunkhound.mcp_server.tools import format_search_results_markdown
         return format_search_results_markdown(
-            results, pagination or _pagination(), search_type
+            results, pagination or _pagination(), search_type, repos
         )
 
     def test_heading_contains_file_path(self) -> None:
         md = self._fmt([_result()])
         assert "src/auth/login.py" in md
+
+    def test_heading_includes_repo_when_present(self) -> None:
+        md = self._fmt([_result(repo="focus")])
+        assert "`focus:src/auth/login.py`" in md
+
+    def test_skipped_and_excluded_spaces_are_shown(self) -> None:
+        md = self._fmt(
+            [_result(repo="focus")],
+            repos={
+                "skipped": [{"id": "other", "reason": "held"}],
+                "excluded_spaces": ["tail"],
+            },
+        )
+        assert "Skipped: other (held)" in md
+        assert "Excluded embedding spaces: tail" in md
+
+    def test_empty_scope_lists_are_omitted(self) -> None:
+        md = self._fmt(
+            [_result()],
+            repos={"skipped": [], "excluded_spaces": []},
+        )
+        assert "Skipped:" not in md
+        assert "Excluded embedding spaces:" not in md
 
     def test_heading_contains_line_range(self) -> None:
         md = self._fmt([_result(start_line=10, end_line=20)])

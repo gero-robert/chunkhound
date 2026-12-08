@@ -1,10 +1,15 @@
 """Factory for creating research services based on configuration."""
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.research.protocol import ResearchServiceProtocol
+from chunkhound.services.research.shared.file_reader import SourceReader
+
+ProviderFor = Callable[[str], Awaitable[Any]] | None
+ExpandHook = Callable[[str, str | None], Awaitable[None]] | None
+CloseSiblings = Callable[[], Awaitable[None]] | None
 
 if TYPE_CHECKING:
     from chunkhound.api.cli.utils.tree_progress import TreeProgressDisplay
@@ -36,6 +41,10 @@ def _create_v1_service(
     tool_name: str,
     progress: "TreeProgressDisplay | None",
     path_filter: str | None,
+    source_reader: SourceReader | None = None,
+    provider_for: ProviderFor = None,
+    expand_hook: ExpandHook = None,
+    close_siblings: CloseSiblings = None,
 ) -> ResearchServiceProtocol:
     """Create v1 research service with BFS exploration strategy."""
     from chunkhound.services.research.shared.exploration import (
@@ -50,6 +59,8 @@ def _create_v1_service(
         embedding_manager=embedding_manager,
         db_services=db_services,
         config=config.research,
+        source_reader=source_reader,
+        provider_for=provider_for,
     )
 
     return PluggableResearchService(
@@ -61,6 +72,9 @@ def _create_v1_service(
         progress=progress,
         path_filter=path_filter,
         config=config.research,
+        expand_hook=expand_hook,
+        close_siblings=close_siblings,
+        provider_for=provider_for,
     )
 
 
@@ -72,6 +86,10 @@ def _create_v2_service(
     tool_name: str,
     progress: "TreeProgressDisplay | None",
     path_filter: str | None,
+    source_reader: SourceReader | None = None,
+    provider_for: ProviderFor = None,
+    expand_hook: ExpandHook = None,
+    close_siblings: CloseSiblings = None,
 ) -> ResearchServiceProtocol:
     """Create v2 research service with wide coverage exploration strategy."""
     from chunkhound.services.research.shared.exploration import (
@@ -90,6 +108,8 @@ def _create_v2_service(
         config=config.research,
         import_resolver=import_resolver,
         progress=progress,
+        source_reader=source_reader,
+        provider_for=provider_for,
     )
 
     return PluggableResearchService(
@@ -101,6 +121,9 @@ def _create_v2_service(
         progress=progress,
         path_filter=path_filter,
         config=config.research,
+        expand_hook=expand_hook,
+        close_siblings=close_siblings,
+        provider_for=provider_for,
     )
 
 
@@ -112,6 +135,10 @@ def _create_v3_service(
     tool_name: str,
     progress: "TreeProgressDisplay | None",
     path_filter: str | None,
+    source_reader: SourceReader | None = None,
+    provider_for: ProviderFor = None,
+    expand_hook: ExpandHook = None,
+    close_siblings: CloseSiblings = None,
 ) -> ResearchServiceProtocol:
     """Create v3 research service with parallel BFS + wide coverage exploration."""
     from chunkhound.services.research.shared.exploration import (
@@ -131,6 +158,8 @@ def _create_v3_service(
         embedding_manager=embedding_manager,
         db_services=db_services,
         config=config.research,
+        source_reader=source_reader,
+        provider_for=provider_for,
     )
 
     wide_strategy = WideCoverageStrategy(
@@ -140,12 +169,14 @@ def _create_v3_service(
         config=config.research,
         import_resolver=import_resolver,
         progress=progress,
+        source_reader=source_reader,
+        provider_for=provider_for,
     )
 
     parallel_strategy = ParallelExplorationStrategy(
         bfs_strategy=bfs_strategy,
         wide_strategy=wide_strategy,
-        file_reader=FileReader(db_services),
+        file_reader=FileReader(db_services, source_reader=source_reader),
         llm_manager=llm_manager,
     )
 
@@ -158,6 +189,9 @@ def _create_v3_service(
         progress=progress,
         path_filter=path_filter,
         config=config.research,
+        expand_hook=expand_hook,
+        close_siblings=close_siblings,
+        provider_for=provider_for,
     )
 
 
@@ -171,6 +205,10 @@ _CreatorFunc = Callable[
         str,
         "TreeProgressDisplay | None",
         str | None,
+        SourceReader | None,
+        ProviderFor,
+        ExpandHook,
+        CloseSiblings,
     ],
     ResearchServiceProtocol,
 ]
@@ -195,6 +233,10 @@ class ResearchServiceFactory:
         tool_name: str = "code_research",
         progress: "TreeProgressDisplay | None" = None,
         path_filter: str | None = None,
+        source_reader: SourceReader | None = None,
+        provider_for: ProviderFor = None,
+        expand_hook: ExpandHook = None,
+        close_siblings: CloseSiblings = None,
     ) -> ResearchServiceProtocol:
         """Create a research service based on config.
 
@@ -220,4 +262,8 @@ class ResearchServiceFactory:
             tool_name,
             progress,
             path_filter,
+            source_reader,
+            provider_for,
+            expand_hook,
+            close_siblings,
         )

@@ -970,8 +970,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         )
 
     def _executor_create_embedding_table_indexes(
-        self, conn: Any, state: dict[str, Any], table_name: str, dims: int,
-        *, create_hnsw: bool = True,
+        self,
+        conn: Any,
+        state: dict[str, Any],
+        table_name: str,
+        dims: int,
+        *,
+        create_hnsw: bool = True,
     ) -> None:
         """Restore the canonical non-table DDL for one embedding table."""
         if create_hnsw:
@@ -1170,9 +1175,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         return current_size / live
 
     @staticmethod
-    def _fragmentation_exceeds_threshold(
-        ratio: float, threshold: float | None
-    ) -> bool:
+    def _fragmentation_exceeds_threshold(ratio: float, threshold: float | None) -> bool:
         """Return True when the fragmentation ratio exceeds the configured threshold."""
         if threshold is None or threshold < 0:
             return False
@@ -1284,7 +1287,9 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             tgt_conn.execute(f"CREATE SEQUENCE files_id_seq START {max_file_id + 1}")
             tgt_conn.execute(f"CREATE SEQUENCE chunks_id_seq START {max_chunk_id + 1}")
-            tgt_conn.execute(f"CREATE SEQUENCE embeddings_id_seq START {max_embedding_id + 1}")
+            tgt_conn.execute(
+                f"CREATE SEQUENCE embeddings_id_seq START {max_embedding_id + 1}"
+            )
 
             tgt_conn.execute(f"CREATE TABLE files ({_FILES_TABLE_COLUMNS})")
             tgt_conn.execute(f"CREATE TABLE chunks ({_CHUNKS_TABLE_COLUMNS})")
@@ -1371,7 +1376,11 @@ class DuckDBProvider(SerialDatabaseProvider):
                 dims = _embedding_dims_from_table_name(tname)
                 if dims is not None:
                     self._executor_create_embedding_table_indexes(
-                        tgt_conn, state, tname, dims, create_hnsw=False,
+                        tgt_conn,
+                        state,
+                        tname,
+                        dims,
+                        create_hnsw=False,
                     )
 
             tgt_conn.execute("CHECKPOINT")
@@ -1419,9 +1428,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         compacted_size = os.path.getsize(db_path)
         reduction = (
-            (1.0 - compacted_size / original_size) * 100.0
-            if original_size > 0
-            else 0.0
+            (1.0 - compacted_size / original_size) * 100.0 if original_size > 0 else 0.0
         )
         log_if_not_mcp(
             "info",
@@ -1515,9 +1522,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             original_size = self._compact_prepare(
                 conn, state, db_path, backup_path, compacted_path
             )
-            _, had_hnsw = self._compact_copy_data(
-                backup_path, compacted_path, state
-            )
+            _, had_hnsw = self._compact_copy_data(backup_path, compacted_path, state)
             return self._compact_finalize(
                 state,
                 db_path,
@@ -1531,7 +1536,10 @@ class DuckDBProvider(SerialDatabaseProvider):
             log_if_not_mcp("error", f"Compaction failed: {e}")
             try:
                 self._compact_restore(
-                    backup_path, compacted_path, db_path, state,
+                    backup_path,
+                    compacted_path,
+                    db_path,
+                    state,
                     had_hnsw=had_hnsw,
                 )
             except Exception as restore_err:
@@ -1651,9 +1659,9 @@ class DuckDBProvider(SerialDatabaseProvider):
                 ).fetchone()
                 cv = cur[0] if cur else None
                 if cv is None:
-                    cv = conn.execute(
-                        "SELECT nextval('embeddings_id_seq')"
-                    ).fetchone()[0]
+                    cv = conn.execute("SELECT nextval('embeddings_id_seq')").fetchone()[
+                        0
+                    ]
                 adv = max_eid - int(cv)
                 if adv > 0:
                     conn.execute(
@@ -3938,6 +3946,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search using HNSW index with multi-dimension support.
 
@@ -3954,6 +3963,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             offset,
             threshold,
             path_filter,
+            raise_on_error,
         )
 
     def _executor_search_semantic(
@@ -3967,6 +3977,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         offset: int,
         threshold: float | None,
         path_filter: str | None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_semantic - runs in DB thread."""
         try:
@@ -3991,7 +4002,11 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Lazy HNSW rebuild: crash recovery from a failed/mid-crash indexing run.
             # DuckDB will brute-force scan without an index — correct but slow.
-            if not self._executor_hnsw_index_exists(conn, table_name):
+            # A read-only connection cannot CREATE INDEX, and this scan does not read it.
+            if (
+                not self._executor_hnsw_index_exists(conn, table_name)
+                and not self._connection_manager.is_read_only
+            ):
                 hnsw_name = _embedding_hnsw_index_name(query_dims)
                 logger.info(
                     f"No HNSW index on {table_name}, rebuilding (crash recovery)"
@@ -4153,6 +4168,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         except Exception as e:
             logger.error(f"Failed to perform semantic search: {e}")
+            if raise_on_error:
+                raise
             return [], {
                 "offset": offset,
                 "page_size": page_size,
@@ -4166,12 +4183,18 @@ class DuckDBProvider(SerialDatabaseProvider):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content."""
         return cast(
             tuple[list[dict[str, Any]], dict[str, Any]],
             self._execute_in_db_thread_sync(
-                "search_regex", pattern, page_size, offset, path_filter
+                "search_regex",
+                pattern,
+                page_size,
+                offset,
+                path_filter,
+                raise_on_error,
             ),
         )
 
@@ -4194,6 +4217,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         page_size: int,
         offset: int,
         path_filter: str | None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_regex - runs in DB thread."""
         try:
@@ -4270,6 +4294,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         except Exception as e:
             logger.error(f"Failed to perform regex search: {e}")
+            if raise_on_error:
+                raise
             return [], {
                 "offset": offset,
                 "page_size": page_size,
@@ -4301,7 +4327,9 @@ class DuckDBProvider(SerialDatabaseProvider):
             WHERE e.chunk_id IN ({placeholders})
               AND e.provider = ? AND e.model = ?
         """
-        rows = conn.execute(query, [query_embedding, *chunk_ids, provider, model]).fetchall()
+        rows = conn.execute(
+            query, [query_embedding, *chunk_ids, provider, model]
+        ).fetchall()
         # A chunk whose vector cannot be scored is left out, like one with none.
         return {int(row[0]): float(row[1]) for row in rows if row[1] is not None}
 

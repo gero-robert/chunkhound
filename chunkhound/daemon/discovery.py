@@ -147,8 +147,7 @@ def _runtime_dir_identity(runtime_dir: Path) -> str:
 def _runtime_scoped_transport_hash(project_dir: Path, runtime_dir: Path) -> str:
     """Return a stable transport hash scoped to the canonical root and runtime."""
     identity = (
-        f"{_project_dir_identity(project_dir)}|"
-        f"{_runtime_dir_identity(runtime_dir)}"
+        f"{_project_dir_identity(project_dir)}|{_runtime_dir_identity(runtime_dir)}"
     )
     return hashlib.sha256(identity.encode()).hexdigest()
 
@@ -485,18 +484,26 @@ class DaemonDiscovery:
         return self._read_json_file(self.get_starter_lock_path())
 
     def write_lock(
-        self, pid: int, socket_path: str, auth_token: str | None = None
+        self,
+        pid: int,
+        socket_path: str,
+        auth_token: str | None = None,
+        db_path: str | None = None,
+        provider: str | None = None,
     ) -> None:
         """Write the lock file atomically.
 
         If *auth_token* is provided it is written as-is; otherwise a fresh
         token is generated.  On POSIX the file is chmod'd to 0o600 so only
         the owning user can read the auth token.
+
+        ``db_path`` and ``provider`` are omitted when unset so an older lock
+        stays readable and existing snapshots do not grow new keys.
         """
         from .process import process_create_time
 
         lock_path = self.get_lock_path()
-        data = {
+        data: dict[str, Any] = {
             "pid": pid,
             "socket_path": socket_path,
             "started_at": time.time(),
@@ -506,6 +513,10 @@ class DaemonDiscovery:
                 auth_token if auth_token is not None else secrets.token_hex(32)
             ),
         }
+        if db_path is not None:
+            data["db_path"] = db_path
+        if provider is not None:
+            data["provider"] = provider
         write_json_atomically(lock_path, data, private=True)
 
     def remove_lock(self) -> None:
@@ -1090,7 +1101,7 @@ class DaemonDiscovery:
         # stdio. The daemon writes to a log file, not to a client —
         # inheriting that flag would silence log_if_not_mcp call sites in
         # duckdb / realtime / compaction code paths, exactly where
-        # diagnostics matter. 
+        # diagnostics matter.
         env.pop("CHUNKHOUND_MCP_MODE", None)
 
         # Route daemon stdout/stderr to a log file so startup failures are
@@ -1251,10 +1262,9 @@ class DaemonDiscovery:
                                     lock.get("socket_path", initial_address)
                                 )
                                 actual_pid = lock.get("pid")
-                                if (
-                                    isinstance(actual_pid, int)
-                                    and await self._socket_connectable(actual_address)
-                                ):
+                                if isinstance(
+                                    actual_pid, int
+                                ) and await self._socket_connectable(actual_address):
                                     # Final checkpoint: daemon may have crashed
                                     # during the startup barrier (publish happens
                                     # before barrier in daemon/server.py).

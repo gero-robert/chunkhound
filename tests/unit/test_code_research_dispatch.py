@@ -4,6 +4,7 @@ Schema-surface tests live in ``test_previous_query_surface.py``; these
 cover forwarding, service propagation, and empty-string coercion.
 """
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +14,9 @@ from chunkhound.mcp_server.tools import (
     deep_research_impl,
     execute_tool,
 )
+
+# A real directory with no catalog, so scope resolution stays on today's path.
+_NO_CATALOG = Path(__file__).resolve().parent
 
 
 def _make_embedding_manager() -> MagicMock:
@@ -72,7 +76,7 @@ async def test_deep_research_impl_threads_previous_query_to_service() -> None:
         ),
         patch(
             "chunkhound.mcp_server.tools.Config.from_environment",
-            return_value=MagicMock(),
+            return_value=MagicMock(target_dir=_NO_CATALOG),
         ),
     ):
         await deep_research_impl(
@@ -101,7 +105,7 @@ async def test_deep_research_impl_coerces_empty_previous_query_to_none() -> None
         ),
         patch(
             "chunkhound.mcp_server.tools.Config.from_environment",
-            return_value=MagicMock(),
+            return_value=MagicMock(target_dir=_NO_CATALOG),
         ),
     ):
         await deep_research_impl(
@@ -145,6 +149,8 @@ async def test_research_command_coerces_empty_previous_query_to_none() -> None:
         patch.object(research_mod, "setup_llm_manager", return_value=MagicMock()),
         patch.object(research_mod, "create_services", return_value=MagicMock()),
     ):
-        await research_mod.research_command(args, config=MagicMock())
+        await research_mod.research_command(
+            args, config=MagicMock(target_dir=_NO_CATALOG)
+        )
 
     assert captured["previous_query"] is None

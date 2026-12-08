@@ -16,6 +16,7 @@ Key Invariants:
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from chunkhound.api.cli.utils.tree_progress import TreeProgressDisplay
 
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.utils.chunk_utils import chunk_dedup_key, file_map_key
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.llm_manager import LLMManager
@@ -34,19 +36,19 @@ from chunkhound.services.research.shared.chunk_context_builder import (
 )
 from chunkhound.services.research.shared.chunk_dedup import (
     deduplicate_chunks,
-    get_chunk_id,
     merge_chunk_lists,
 )
 from chunkhound.services.research.shared.elbow_detection import (
     compute_elbow_threshold,
 )
-from chunkhound.services.research.shared.exploration.elbow_filter import (
-    get_unified_score,
-)
 from chunkhound.services.research.shared.evidence_ledger import (
     CONSTANTS_INSTRUCTION_SHORT,
 )
+from chunkhound.services.research.shared.exploration.elbow_filter import (
+    get_unified_score,
+)
 from chunkhound.services.research.shared.failure_tracker import FailureMetrics
+from chunkhound.services.research.shared.file_reader import SourceReader
 from chunkhound.services.research.shared.import_context import ImportContextService
 from chunkhound.services.research.shared.import_resolution_helper import (
     resolve_and_fetch_imports,
@@ -79,6 +81,8 @@ class DepthExplorationService(ProgressEmitterMixin):
         import_resolver: Any | None = None,
         import_context_service: ImportContextService | None = None,
         progress: "TreeProgressDisplay | None" = None,
+        source_reader: SourceReader | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize depth exploration service.
 
@@ -98,7 +102,11 @@ class DepthExplorationService(ProgressEmitterMixin):
         self._import_resolver = import_resolver
         self._import_context_service = import_context_service
         self._progress = progress
-        self._unified_search = UnifiedSearch(db_services, embedding_manager, config)
+        self._source_reader = source_reader
+        self._provider_for = provider_for
+        self._unified_search = UnifiedSearch(
+            db_services, embedding_manager, config, provider_for=provider_for
+        )
 
     async def explore_coverage_depth(
         self,
@@ -258,6 +266,8 @@ class DepthExplorationService(ProgressEmitterMixin):
                 config=self._config,
                 path_filter=path_filter,
                 default_score=IMPORT_DEFAULT_SCORE,
+                source_reader=self._source_reader,
+                provider_for=self._provider_for,
             )
             if import_chunks:
                 expanded_chunks = self._merge_coverage(expanded_chunks, import_chunks)
@@ -310,11 +320,9 @@ class DepthExplorationService(ProgressEmitterMixin):
         """
         file_to_chunks: dict[str, list[dict]] = {}
         for chunk in chunks:
-            file_path = chunk.get("file_path", "")
+            file_path = file_map_key(chunk) or ""
             if file_path:
-                if file_path not in file_to_chunks:
-                    file_to_chunks[file_path] = []
-                file_to_chunks[file_path].append(chunk)
+                file_to_chunks.setdefault(file_path, []).append(chunk)
         return file_to_chunks
 
     def _select_top_files(
@@ -427,7 +435,11 @@ class DepthExplorationService(ProgressEmitterMixin):
         if self._import_context_service and fragments:
             first_chunk = fragments[0]
             content = get_chunk_text(first_chunk)
-            imports = self._import_context_service.get_file_imports(file_path, content)
+            stored = first_chunk.get("file_path")
+            import_path = stored if isinstance(stored, str) and stored else file_path
+            imports = self._import_context_service.get_file_imports(
+                import_path, content
+            )
             if imports:
                 imports_context = "IMPORTS:\n" + "\n".join(imports) + "\n\n"
 
@@ -580,7 +592,7 @@ Output JSON with queries array."""
             # later iterations skip them in regex pagination even if they fell
             # below threshold here.
             for chunk in chunks:
-                cid = get_chunk_id(chunk)
+                cid = chunk_dedup_key(chunk)
                 if cid:
                     global_seen.add(cid)
 
@@ -632,7 +644,9 @@ Output JSON with queries array."""
         Returns:
             Deduplicated chunks
         """
-        return deduplicate_chunks(query_results, score_field="similarity", log_prefix="Exploration dedup")
+        return deduplicate_chunks(
+            query_results, score_field="similarity", log_prefix="Exploration dedup"
+        )
 
     def _merge_coverage(
         self, covered_chunks: list[dict], exploration_chunks: list[dict]
@@ -647,5 +661,8 @@ Output JSON with queries array."""
             Merged and deduplicated chunks
         """
         return merge_chunk_lists(
-            covered_chunks, exploration_chunks, score_fn=get_unified_score, log_prefix="Exploration merge"
+            covered_chunks,
+            exploration_chunks,
+            score_fn=get_unified_score,
+            log_prefix="Exploration merge",
         )

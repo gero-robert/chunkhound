@@ -11,8 +11,10 @@ from typing import Any
 
 from loguru import logger
 
-# Import from core utils (canonical location) and re-export for backwards compatibility
-from chunkhound.core.utils.chunk_utils import get_chunk_id
+# Re-export get_chunk_id so existing research imports keep working.
+from chunkhound.core.utils.chunk_utils import chunk_dedup_key, get_chunk_id
+
+__all__ = ["deduplicate_chunks", "get_chunk_id", "merge_chunk_lists"]
 
 
 def deduplicate_chunks(
@@ -53,7 +55,7 @@ def deduplicate_chunks(
 
     for chunk_list in chunk_lists:
         for chunk in chunk_list:
-            chunk_id = get_chunk_id(chunk)
+            chunk_id = chunk_dedup_key(chunk)
             if not chunk_id:
                 logger.warning(f"Chunk missing ID: {chunk.get('file_path')}")
                 continue
@@ -110,13 +112,13 @@ def merge_chunk_lists(
 
     # Add base chunks first
     for chunk in base_chunks:
-        chunk_id = get_chunk_id(chunk)
+        chunk_id = chunk_dedup_key(chunk)
         if chunk_id:
             chunk_map[chunk_id] = chunk
 
     # Add new chunks (may overwrite if higher score)
     for chunk in new_chunks:
-        chunk_id = get_chunk_id(chunk)
+        chunk_id = chunk_dedup_key(chunk)
         if not chunk_id:
             continue
 

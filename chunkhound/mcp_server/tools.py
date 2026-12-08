@@ -376,6 +376,7 @@ def _format_search_results_within_token_limit(
     results: list[dict[str, Any]],
     pagination: dict[str, Any],
     search_type: str,
+    repos: dict[str, Any] | None = None,
 ) -> str:
     """Render every requested result, truncating content rather than entries."""
     rendered_results = [dict(result) for result in results]
@@ -384,14 +385,12 @@ def _format_search_results_within_token_limit(
 
     def render() -> str:
         return format_search_results_markdown(
-            rendered_results, pagination, search_type
+            rendered_results, pagination, search_type, repos
         )
 
     markdown = render()
     while estimate_tokens(markdown) > MAX_RESPONSE_TOKENS:
-        candidates = [
-            index for index, limit in enumerate(content_limits) if limit > 0
-        ]
+        candidates = [index for index, limit in enumerate(content_limits) if limit > 0]
         if not candidates:
             raise ValueError(
                 "Search response metadata exceeds the response size limit; "
@@ -408,10 +407,32 @@ def _format_search_results_within_token_limit(
     return markdown
 
 
+def _format_repo_scope(repos: dict[str, Any] | None) -> str:
+    """Repo ids that did not contribute, when the caller supplied that list."""
+    if not repos:
+        return ""
+    lines: list[str] = []
+    skipped = repos.get("skipped") or []
+    if skipped:
+        parts: list[str] = []
+        for item in skipped:
+            if isinstance(item, dict):
+                parts.append(f"{item.get('id')} ({item.get('reason')})")
+            else:
+                parts.append(str(item))
+        lines.append("Skipped: " + ", ".join(parts))
+    excluded = repos.get("excluded_spaces") or []
+    if excluded:
+        names = ", ".join(str(item) for item in excluded)
+        lines.append(f"Excluded embedding spaces: {names}")
+    return "\n".join(lines)
+
+
 def format_search_results_markdown(
     results: list[dict[str, Any]],
     pagination: dict[str, Any],
     search_type: str,
+    repos: dict[str, Any] | None = None,
 ) -> str:
     """Render search results as lean markdown for MCP responses.
 
@@ -421,11 +442,17 @@ def format_search_results_markdown(
     search) similarity percentage. Appends a pagination footer.
     """
     if not results:
+        note = _format_repo_scope(repos)
+        if note:
+            return f"No results found.\n\n{note}"
         return "No results found."
 
     blocks: list[str] = []
     for result in results:
         file_path: str = result.get("file_path") or "unknown"
+        repo = result.get("repo")
+        if isinstance(repo, str) and repo:
+            file_path = f"{repo}:{file_path}"
         start_line: int | None = result.get("start_line")
         end_line: int | None = result.get("end_line")
         content: str = result.get("content") or ""
@@ -481,6 +508,9 @@ def format_search_results_markdown(
     if has_more and next_offset is not None:
         footer += f" | next_offset={next_offset}"
 
+    note = _format_repo_scope(repos)
+    if note:
+        return f"{body}\n\n---\n{footer}\n{note}"
     return f"{body}\n\n---\n{footer}"
 
 
@@ -704,7 +734,7 @@ async def _inject_diff_service(
     name="search",
 )
 async def search_impl(
-    services: DatabaseServices,
+    services: DatabaseServices | None,
     embedding_manager: EmbeddingManager | None,
     type: Literal["regex", "semantic"],
     query: str,
@@ -716,6 +746,10 @@ async def search_impl(
     last_n_commits: int | None = None,
     vector_source: str = "diff",
     strategy: Literal["single_hop", "multi_hop"] | None = None,
+    scope: Literal["focus", "group", "repos", "all"] | None = None,
+    group: str | None = None,
+    repos: list[str] | None = None,
+    config: Config | None = None,
 ) -> SearchResponse:
     """Unified search dispatching to regex or semantic based on type.
 
@@ -732,6 +766,10 @@ async def search_impl(
         last_n_commits: Integer shorthand — searches the last N commits reachable from HEAD (merge commits count; a value above the available history is clamped to the full history; the CLI prints a warning, MCP callers see no notice; with merged branches the range can include substantially more than N commits, up to ~100 extra in a large repository, from the merged branches or the mainline).
         vector_source: Controls search scope when commit input given. 'diff' (default) searches only changed code. 'both' merges diff and DB results. 'db' ignores commit input and searches DB only.
         strategy: Semantic search strategy. Omit it to choose by provider: multi-hop expansion with reranking when the provider can rerank, else single-hop. 'single_hop' runs one vector search with no expansion or reranking — sub-second, for callers that rerank results themselves. 'multi_hop' forces expansion with reranking; if the provider cannot rerank, the service logs a warning and uses single-hop. Cannot be combined with commit_range, commit_hash or last_n_commits unless vector_source='db'. A valid value has no effect for type='regex'; an invalid value raises.
+        scope: Catalog scope. Omit it to search the focus repository when a workspace catalog is present. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
+        group: Group name for scope='group'
+        repos: Repository ids for scope='repos', in request order
+        config: Application configuration. Infrastructure only; used to find the invocation directory when no local database is open.
 
     Returns:
         Dict with 'results' and 'pagination' keys
@@ -755,6 +793,39 @@ async def search_impl(
     # Validate and constrain parameters
     page_size = max(1, min(page_size, 100))
     offset = max(0, offset)
+
+    from chunkhound.workspace.catalog import invocation_directory, load_catalog
+    from chunkhound.workspace.orchestrator import federated_search
+
+    catalog = load_catalog(invocation_directory(config, services))
+    if catalog is not None:
+        result = await federated_search(
+            services=services,
+            embedding_manager=embedding_manager,
+            config=config,
+            search_type=type,
+            query=query,
+            path_filter=path,
+            page_size=page_size,
+            offset=offset,
+            scope=scope,
+            group=group,
+            repos=repos,
+            strategy=strategy,
+            vector_source=vector_source,
+            commit_range=commit_range,
+            commit_hash=commit_hash,
+            last_n_commits=last_n_commits,
+        )
+        response: dict[str, Any] = {
+            "results": _convert_paths_to_native(list(result["results"])),
+            "pagination": result["pagination"],
+            "repos": result["repos"],
+        }
+        return cast(SearchResponse, response)
+
+    if services is None:
+        raise RuntimeError("Services not initialized. Call initialize() first.")
 
     effective_commit_range = await _resolve_commit_range(
         commit_range, commit_hash, last_n_commits, services
@@ -851,7 +922,7 @@ async def daemon_status_impl(
     name="code_research",
 )
 async def deep_research_impl(
-    services: DatabaseServices,
+    services: DatabaseServices | None,
     embedding_manager: EmbeddingManager,
     llm_manager: LLMManager | None,
     query: str,
@@ -863,6 +934,10 @@ async def deep_research_impl(
     last_n_commits: int | None = None,
     vector_source: str = "diff",
     previous_query: str | None = None,
+    scope: Literal["focus", "group", "repos", "all"] | None = None,
+    group: str | None = None,
+    repos: list[str] | None = None,
+    expand: bool = False,
 ) -> dict[str, Any]:
     """Core deep research implementation.
 
@@ -879,6 +954,10 @@ async def deep_research_impl(
         last_n_commits: Integer shorthand — researches the last N commits reachable from HEAD (merge commits count; a value above the available history is clamped to the full history; the CLI prints a warning, MCP callers see no notice; with merged branches the range can include substantially more than N commits, up to ~100 extra in a large repository, from the merged branches or the mainline).
         vector_source: Controls search scope when commit input given. 'diff' (default) researches only changed code. 'both' merges diff and DB results. 'db' ignores commit input and uses DB only.
         previous_query: Prior query for follow-up framing (optional). When set, the synthesis stage frames the answer in the prior topic's context. Does not affect which code is searched or retrieved.
+        scope: Catalog scope. Omit it to research the focus repository when a workspace catalog is present. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
+        group: Group name for scope='group'
+        repos: Repository ids for scope='repos', in request order
+        expand: After the initial search, add at most one catalog repository outside the scope. Has no effect when scope='all'.
 
     Returns:
         Dict with answer and metadata
@@ -888,18 +967,48 @@ async def deep_research_impl(
     """
     validate_research_prerequisites(embedding_manager, llm_manager)
 
-    effective_commit_range = await _resolve_commit_range(
-        commit_range, commit_hash, last_n_commits, services
-    )
-
-    if effective_commit_range is not None and vector_source != "db":
-        services = await _inject_diff_service(
-            services, effective_commit_range, vector_source, embedding_manager
-        )
-
     # Create default config from environment if not provided
     if config is None:
         config = Config.from_environment()
+
+    from chunkhound.workspace.research import bind_research
+
+    # Catalog resolution happens before any local database requirement.
+    workspace = bind_research(
+        services=services,
+        embedding_manager=embedding_manager,
+        config=config,
+        scope=scope,
+        group=group,
+        repos=repos,
+        expand=expand,
+        vector_source=vector_source,
+        commit_range=commit_range,
+        commit_hash=commit_hash,
+        last_n_commits=last_n_commits,
+    )
+    source_reader = None
+    provider_for = None
+    expand_hook = None
+    close_siblings = None
+    if workspace is not None:
+        services = workspace.services
+        source_reader = workspace.source_reader
+        provider_for = workspace.provider_for
+        close_siblings = workspace.close_siblings
+        if expand and workspace.scope_name != "all":
+            expand_hook = workspace.expand
+    else:
+        if services is None:
+            raise RuntimeError("Services not initialized. Call initialize() first.")
+        effective_commit_range = await _resolve_commit_range(
+            commit_range, commit_hash, last_n_commits, services
+        )
+        if effective_commit_range is not None and vector_source != "db":
+            services = await _inject_diff_service(
+                services, effective_commit_range, vector_source, embedding_manager
+            )
+
     # Empty-string → None coercion at the surface boundary, so every downstream
     # consumer sees the two-valued "real string or None" contract.
     previous_query = previous_query or None
@@ -914,6 +1023,10 @@ async def deep_research_impl(
         tool_name="code_research",
         progress=progress,
         path_filter=path,
+        source_reader=source_reader,
+        provider_for=provider_for,
+        expand_hook=expand_hook,
+        close_siblings=close_siblings,
     )
 
     result = await research_service.deep_research(query, previous_query=previous_query)
@@ -1064,6 +1177,120 @@ async def fetchurl_impl(
 # =============================================================================
 
 
+async def _owner_rows(
+    services: Any,
+    embedding_manager: Any,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Return structured rows for the daemon that already holds this database.
+
+    Not a search_impl parameter: the schema generator would advertise it.
+    A catalog beside this process cannot widen the read because this helper
+    never calls search_impl.
+    """
+    if services is None or getattr(services, "provider", None) is None:
+        raise RuntimeError("Services not initialized. Call initialize() first.")
+    search_type = arguments.get("type")
+    if search_type not in ("semantic", "regex"):
+        raise ValueError(
+            f"Invalid search type: '{search_type}'. Must be 'semantic' or 'regex'."
+        )
+    query = arguments.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Search query must not be blank")
+    strategy = arguments.get("strategy")
+    if strategy not in (None, "single_hop", "multi_hop"):
+        raise ValueError(
+            f"Invalid search strategy: '{strategy}'. "
+            "Must be 'single_hop' or 'multi_hop'."
+        )
+    path = arguments.get("path")
+    if path is not None and not isinstance(path, str):
+        raise ValueError("path must be a string")
+    merge = bool(arguments.get("chunkhound_owner_merge"))
+    page_size = int(arguments.get("page_size", 10))
+    offset = int(arguments.get("offset", 0))
+    if merge:
+        page_size = max(1, min(page_size, 100))
+        offset = max(0, offset)
+
+    groups = services.provider.get_embedding_model_counts()
+    space: dict[str, Any] | None = None
+    vector: list[float] | None = None
+    if search_type == "semantic":
+        if not embedding_manager or not embedding_manager.list_providers():
+            raise ValueError(
+                "Semantic search requires embedding provider. "
+                "Configure via .chunkhound.json or CHUNKHOUND_EMBEDDING__API_KEY."
+            )
+        provider_obj = embedding_manager.get_provider()
+        vectors = await provider_obj.embed_query([query])
+        if not vectors:
+            raise ValueError("Embedding provider returned no query vector")
+        vector = list(vectors[0])
+        space = {
+            "provider": provider_obj.name,
+            "model": provider_obj.model,
+            "dims": len(vector),
+        }
+
+    if search_type == "semantic" and merge:
+        assert vector is not None
+        provider_obj = embedding_manager.get_provider()
+        results, pagination = services.provider.search_semantic(
+            query_embedding=vector,
+            provider=provider_obj.name,
+            model=provider_obj.model,
+            page_size=page_size,
+            offset=offset,
+            threshold=None,
+            path_filter=path,
+            raise_on_error=True,
+        )
+    elif search_type == "semantic":
+        limit_kwargs: dict[str, Any] = {}
+        if "time_limit" in arguments:
+            limit_kwargs["time_limit"] = arguments["time_limit"]
+        if "result_limit" in arguments:
+            limit_kwargs["result_limit"] = arguments["result_limit"]
+        results, pagination = await services.search_service.search_semantic(
+            query=query,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path,
+            force_strategy=strategy,
+            raise_on_error=True,
+            **limit_kwargs,
+        )
+    elif merge:
+        results, pagination = services.provider.search_regex(
+            pattern=query,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path,
+            raise_on_error=True,
+        )
+        results = [dict(row) for row in results]
+        for row in results:
+            row.pop("similarity", None)
+    else:
+        results, pagination = await services.search_service.search_regex_async(
+            pattern=query,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path,
+            query=query,
+            raise_on_error=True,
+        )
+
+    return {
+        "results": list(results),
+        "pagination": dict(pagination),
+        "embedding_space": space,
+        "embedding_groups": groups,
+    }
+
+
 async def execute_tool(
     tool_name: str,
     services: Any,
@@ -1095,6 +1322,10 @@ async def execute_tool(
         raise ValueError(f"Unknown tool: {tool_name}")
 
     tool = TOOL_REGISTRY[tool_name]
+
+    if tool_name == "search" and arguments.get("chunkhound_owner_rows"):
+        # Not a search_impl parameter: the schema generator would advertise it.
+        return await _owner_rows(services, embedding_manager, arguments)
 
     # Build kwargs by inspecting function signature and mapping available arguments
     sig = inspect.signature(tool.implementation)
@@ -1142,8 +1373,12 @@ async def execute_tool(
             search_type = arguments.get("type", "regex")
             results_list = list(result.get("results", []))
             pagination = dict(result.get("pagination", {}))
+            repos = result.get("repos")
             md = _format_search_results_within_token_limit(
-                results_list, pagination, search_type
+                results_list,
+                pagination,
+                search_type,
+                repos if isinstance(repos, dict) else None,
             )
             ignored = [
                 name

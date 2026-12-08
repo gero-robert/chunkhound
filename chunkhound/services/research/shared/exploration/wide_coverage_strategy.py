@@ -4,6 +4,7 @@ Combines depth exploration (Phase 1.5) and gap detection (Phase 2)
 for comprehensive codebase coverage.
 """
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -15,7 +16,7 @@ from chunkhound.llm_manager import LLMManager
 from chunkhound.services.research.shared.exploration.elbow_filter import (
     filter_chunks_by_elbow,
 )
-from chunkhound.services.research.shared.file_reader import FileReader
+from chunkhound.services.research.shared.file_reader import FileReader, SourceReader
 from chunkhound.services.research.shared.import_context import ImportContextService
 
 if TYPE_CHECKING:
@@ -44,6 +45,8 @@ class WideCoverageStrategy:
         import_resolver: Any | None = None,
         import_context_service: ImportContextService | None = None,
         progress: "TreeProgressDisplay | None" = None,
+        source_reader: SourceReader | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize wide coverage strategy.
 
@@ -67,7 +70,7 @@ class WideCoverageStrategy:
         self._config = config
         self._llm_manager = llm_manager
         self._db_services = db_services
-        self._file_reader = FileReader(db_services)
+        self._file_reader = FileReader(db_services, source_reader=source_reader)
         self._depth_exploration = DepthExplorationService(
             llm_manager=llm_manager,
             embedding_manager=embedding_manager,
@@ -76,6 +79,8 @@ class WideCoverageStrategy:
             import_resolver=import_resolver,
             import_context_service=import_context_service,
             progress=progress,
+            source_reader=source_reader,
+            provider_for=provider_for,
         )
         self._gap_detection = GapDetectionService(
             llm_manager=llm_manager,
@@ -85,6 +90,8 @@ class WideCoverageStrategy:
             import_resolver=import_resolver,
             import_context_service=import_context_service,
             progress=progress,
+            source_reader=source_reader,
+            provider_for=provider_for,
         )
 
     @property

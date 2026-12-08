@@ -6,23 +6,26 @@ codebase relationships iteratively.
 
 import asyncio
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
 
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.utils.chunk_utils import chunk_dedup_key, file_map_key
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.llm_manager import LLMManager
-from chunkhound.services.research.shared.chunk_dedup import get_chunk_id
 from chunkhound.services.research.shared.exploration.elbow_filter import (
     filter_chunks_by_elbow,
     get_unified_score,
 )
 from chunkhound.services.research.shared.file_reader import (
+    SourceReader,
+    chunk_source_key,
+    read_stored_source,
     read_transient_sources_with_budget,
-    resolve_source_text_async,
 )
 from chunkhound.services.research.shared.models import (
     FILE_CONTENT_TOKENS_MAX,
@@ -78,6 +81,8 @@ class BFSExplorationStrategy:
         import_resolver: Any | None = None,
         import_context_service: Any | None = None,
         max_depth: int = MAX_DEPTH,
+        source_reader: SourceReader | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize BFS exploration strategy.
 
@@ -96,11 +101,13 @@ class BFSExplorationStrategy:
         self._config = config
         self._max_depth = max_depth
         self._node_counter = 0
+        self._source_reader = source_reader
 
         self._unified_search = UnifiedSearch(
             db_services=db_services,
             embedding_manager=embedding_manager,
             config=config,
+            provider_for=provider_for,
         )
         self._question_generator = QuestionGenerator(
             llm_manager, import_context_service=import_context_service
@@ -449,22 +456,22 @@ class BFSExplorationStrategy:
 
         files_to_chunks: dict[str, list[dict[str, Any]]] = {}
         for chunk in chunks:
-            file_path = chunk.get("file_path") or chunk.get("path", "")
-            if file_path:
-                files_to_chunks.setdefault(file_path, []).append(chunk)
+            file_key = chunk_source_key(chunk)
+            if file_key:
+                files_to_chunks.setdefault(file_key, []).append(chunk)
 
         file_contents: dict[str, str] = {}
         total_tokens = 0
         llm = self._llm_manager.get_utility_provider()
 
-        for file_path, file_chunks in files_to_chunks.items():
+        for file_key, file_chunks in files_to_chunks.items():
             # Skip budget check if unlimited
             if max_tokens is not None and total_tokens >= max_tokens:
                 break
 
             try:
-                content = await resolve_source_text_async(
-                    self._db_services.provider, file_path
+                content = await read_stored_source(
+                    self._db_services.provider, file_chunks[0], self._source_reader
                 )
                 if content is None:
                     continue
@@ -472,18 +479,18 @@ class BFSExplorationStrategy:
 
                 # Always include file if unlimited, else check budget
                 if max_tokens is None or total_tokens + estimated_tokens <= max_tokens:
-                    file_contents[file_path] = content
+                    file_contents[file_key] = content
                     total_tokens += estimated_tokens
                 else:
                     # Truncate to fit (only when budget is set)
                     remaining = max_tokens - total_tokens
                     if remaining > 500:
                         chars = remaining * 4
-                        file_contents[file_path] = content[:chars]
+                        file_contents[file_key] = content[:chars]
                     break
 
             except Exception as e:
-                logger.warning(f"Failed to read file {file_path}: {e}")
+                logger.warning(f"Failed to read file {file_key}: {e}")
 
         return file_contents
 
@@ -557,7 +564,7 @@ class BFSExplorationStrategy:
         explored_data: dict[str, Any],
     ) -> bool:
         """Check if chunk is 100% duplicate of previously explored data."""
-        file_path = chunk.get("file_path")
+        file_path = file_map_key(chunk)
         if not file_path:
             return False
 
@@ -580,7 +587,7 @@ class BFSExplorationStrategy:
         """Update global explored data with discoveries from a node."""
         # Track line coverage from chunks instead of file content length
         for chunk in node.chunks:
-            file_path = chunk.get("file_path")
+            file_path = file_map_key(chunk)
             if not file_path:
                 continue
             start_line = chunk.get("start_line", 1)
@@ -597,7 +604,7 @@ class BFSExplorationStrategy:
                 global_explored_data["files_explored"].add(file_path)
 
         for chunk in node.chunks:
-            file_path = chunk.get("file_path")
+            file_path = file_map_key(chunk)
             if file_path:
                 expanded_range = self._get_chunk_expanded_range(chunk)
                 global_explored_data["chunk_ranges"].setdefault(file_path, []).append(
@@ -670,7 +677,7 @@ class BFSExplorationStrategy:
         chunks_map: dict[int | str, dict[str, Any]] = {}
         for node in all_nodes:
             for chunk in node.chunks:
-                chunk_id = get_chunk_id(chunk)
+                chunk_id = chunk_dedup_key(chunk)
                 if not chunk_id:
                     continue
                 existing = chunks_map.get(chunk_id)

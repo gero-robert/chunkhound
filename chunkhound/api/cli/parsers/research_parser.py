@@ -41,6 +41,11 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "--commit-range main..HEAD",
             'chunkhound research "What changed in billing since v2.4?" '
             "--commit-range v2.4..HEAD",
+            'chunkhound research "How does auth work?" --scope all',
+            'chunkhound research "How does auth work?" --scope group --group search',
+            "chunkhound research \"How does auth work?\" "
+            "--scope repos --repos chunkhound",
+            'chunkhound research "How does auth work?" --expand',
         ),
         notes=(
             "`research` needs an embedding provider for reranking and an LLM provider "
@@ -85,6 +90,43 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
 
     # Git diff / commit-range arguments
     add_git_diff_arguments(research_parser)
+
+    add_documented_argument(
+        research_parser,
+        "--scope",
+        choices=("focus", "group", "repos", "all"),
+        default=None,
+        help=(
+            "Catalog scope. Omit it to research the focus repository when "
+            "chunkhound-workspace.json is present"
+        ),
+        examples=("--scope focus", "--scope all"),
+    )
+    add_documented_argument(
+        research_parser,
+        "--group",
+        default=None,
+        help="Group name when --scope group is set",
+        examples=("--group search",),
+    )
+    add_documented_argument(
+        research_parser,
+        "--repos",
+        nargs="+",
+        default=None,
+        help="Repository ids when --scope repos is set, in request order",
+        examples=("--repos chunkhound",),
+    )
+    add_documented_argument(
+        research_parser,
+        "--expand",
+        action="store_true",
+        help=(
+            "After the initial search, add at most one catalog repository "
+            "outside the scope. Has no effect with --scope all"
+        ),
+        examples=("--expand",),
+    )
 
     # Add common arguments
     add_common_arguments(research_parser)

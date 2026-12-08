@@ -132,6 +132,7 @@ class MCPServerBase(ABC):
 
         # Initialization state
         self._initialized = False
+        self._federate_without_database = False
         self._init_lock = asyncio.Lock()
         self._connect_lock = asyncio.Lock()
         self._provider_close_future: asyncio.Future[None] | None = None
@@ -423,7 +424,26 @@ class MCPServerBase(ABC):
                     raise ValueError("Database configuration not initialized")
 
                 db_path = Path(self.config.database.path)
-                if not self.config.database.read_only:
+                if self.args and hasattr(self.args, "path") and self.args.path:
+                    project_dir = Path(self.args.path)
+                else:
+                    project_dir = self.config.target_dir or db_path.parent.parent
+                from chunkhound.workspace.catalog import (
+                    configured_database_file,
+                    load_catalog,
+                )
+
+                catalog = load_catalog(project_dir)
+                configured = configured_database_file(
+                    Path(self.config.database.path),
+                    self.config.database.provider,
+                )
+                database_absent = configured is None or not configured.exists()
+                # A directory that is not inside any catalog root has no focus.
+                outside_catalog = catalog is not None and catalog.focus_id is None
+                if outside_catalog and database_absent:
+                    self._federate_without_database = True
+                elif not self.config.database.read_only:
                     db_path.parent.mkdir(parents=True, exist_ok=True)
 
                 # Initialize embedding manager
@@ -481,13 +501,6 @@ class MCPServerBase(ABC):
                     logger.error(msg)
                     self.debug_log(msg)
 
-                # Create services using unified factory (lazy connect for fast init)
-                self.services = create_services(
-                    db_path=db_path,
-                    config=self.config,
-                    embedding_manager=self.embedding_manager,
-                )
-
                 # Determine target path for scanning and watching
                 if self.args and hasattr(self.args, "path"):
                     target_path = Path(self.args.path)
@@ -498,6 +511,22 @@ class MCPServerBase(ABC):
                     self.debug_log(f"Using fallback path resolution: {target_path}")
                 self._scan_target_path = self._normalize_requested_target_path(
                     target_path
+                )
+
+                if self._federate_without_database:
+                    # No local file and this directory is not a catalog member.
+                    # Search still federates; do not create the database directory.
+                    self.services = None
+                    self._initialized = True
+                    self.debug_log("Federating without a local database")
+                    self._complete_startup_phase("initialize")
+                    return
+
+                # Create services using unified factory (lazy connect for fast init)
+                self.services = create_services(
+                    db_path=db_path,
+                    config=self.config,
+                    embedding_manager=self.embedding_manager,
                 )
 
                 # Mark as initialized immediately (tools available)
@@ -1371,13 +1400,18 @@ class MCPServerBase(ABC):
         # sweep on a subsequent process's startup instead.
         ch_analytics.shutdown(self.analytics_recorder)
 
-    async def ensure_tool_services(self, tool_name: str) -> DatabaseServices:
+    async def ensure_tool_services(self, tool_name: str) -> DatabaseServices | None:
         """Return services for one tool without conflating daemon and DB lifecycles.
 
         Non-DB tools must not trigger provider reconnect/open work. The daemon
         can serve multiple MCP clients while one authoritative provider instance
         owns the database lifecycle.
         """
+        if self._federate_without_database and tool_name in {
+            "search",
+            "code_research",
+        }:
+            return None
         if not self.services:
             raise RuntimeError("Services not initialized. Call initialize() first.")
         from chunkhound.mcp_server.tools import tool_requires_db

@@ -20,6 +20,7 @@ Key Invariants:
 
 import asyncio
 import math
+from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,7 @@ from chunkhound.services.research.shared.elbow_detection import (
 from chunkhound.services.research.shared.evidence_ledger import (
     CONSTANTS_INSTRUCTION_SHORT,
 )
+from chunkhound.services.research.shared.file_reader import SourceReader
 from chunkhound.services.research.shared.gap_models import GapCandidate, UnifiedGap
 from chunkhound.services.research.shared.import_context import ImportContextService
 from chunkhound.services.research.shared.import_resolution_helper import (
@@ -86,6 +88,8 @@ class GapDetectionService(ProgressEmitterMixin):
         import_resolver: Any | None = None,
         import_context_service: ImportContextService | None = None,
         progress: "TreeProgressDisplay | None" = None,
+        source_reader: SourceReader | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize gap detection service.
 
@@ -105,7 +109,11 @@ class GapDetectionService(ProgressEmitterMixin):
         self._import_resolver = import_resolver
         self._import_context_service = import_context_service
         self._progress = progress
-        self._unified_search = UnifiedSearch(db_services, embedding_manager, config)
+        self._source_reader = source_reader
+        self._provider_for = provider_for
+        self._unified_search = UnifiedSearch(
+            db_services, embedding_manager, config, provider_for=provider_for
+        )
 
     async def detect_and_fill_gaps(
         self,
@@ -312,6 +320,8 @@ class GapDetectionService(ProgressEmitterMixin):
                 config=self._config,
                 path_filter=path_filter,
                 default_score=IMPORT_DEFAULT_SCORE,
+                source_reader=self._source_reader,
+                provider_for=self._provider_for,
             )
             if import_chunks:
                 all_chunks = self._merge_coverage(all_chunks, import_chunks)
@@ -892,9 +902,7 @@ Output a single unified query that captures the essential information need."""
                     f"Gap fill complete: '{gap.query[:60]}...' → {len(result)} chunks"
                 )
             except Exception as exc:
-                logger.warning(
-                    f"Gap fill failed for '{gap.query[:60]}...': {exc}"
-                )
+                logger.warning(f"Gap fill failed for '{gap.query[:60]}...': {exc}")
                 gap_results.append([])
 
         return gap_results

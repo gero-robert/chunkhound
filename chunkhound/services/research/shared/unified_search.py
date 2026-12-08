@@ -14,16 +14,17 @@ the algorithm outlined in the deep research specification.
 import asyncio
 import inspect
 import re
+from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Any
 
 from loguru import logger
 
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.utils.chunk_utils import chunk_dedup_key, get_chunk_id
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.services.research.shared.chunk_context_builder import get_chunk_text
-from chunkhound.services.research.shared.chunk_dedup import get_chunk_id
 from chunkhound.services.research.shared.models import (
     MAX_SYMBOLS_TO_SEARCH,
     QUERY_EXPANSION_ENABLED,
@@ -60,6 +61,7 @@ class UnifiedSearch:
         db_services: DatabaseServices,
         embedding_manager: EmbeddingManager,
         config: ResearchConfig | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize unified search.
 
@@ -67,10 +69,12 @@ class UnifiedSearch:
             db_services: Database services bundle
             embedding_manager: Embedding manager for semantic search
             config: Optional research configuration (for exhaustive mode control)
+            provider_for: Optional async lookup of the provider that owns a repo
         """
         self._db_services = db_services
         self._embedding_manager = embedding_manager
         self._config = config
+        self._provider_for = provider_for
 
     async def unified_search(
         self,
@@ -200,7 +204,7 @@ class UnifiedSearch:
                     continue
                 results, _ = result
                 for chunk in results:
-                    chunk_id = get_chunk_id(chunk)
+                    chunk_id = chunk_dedup_key(chunk)
                     if chunk_id and chunk_id not in semantic_map:
                         semantic_map[chunk_id] = chunk
 
@@ -337,7 +341,7 @@ class UnifiedSearch:
                     # Collect semantic chunk IDs for exclusion (before regex search)
                     semantic_chunk_ids = set()
                     for chunk in semantic_results:
-                        chunk_id = get_chunk_id(chunk)
+                        chunk_id = chunk_dedup_key(chunk)
                         if chunk_id:
                             semantic_chunk_ids.add(chunk_id)
 
@@ -373,13 +377,13 @@ class UnifiedSearch:
 
         # Add semantic results first (they have relevance scores from multi-hop)
         for chunk in semantic_results:
-            chunk_id = get_chunk_id(chunk)
+            chunk_id = chunk_dedup_key(chunk)
             if chunk_id:
                 unified_map[chunk_id] = chunk
 
         # Add regex results (only new chunks not already found)
         for chunk in regex_results:
-            chunk_id = get_chunk_id(chunk)
+            chunk_id = chunk_dedup_key(chunk)
             if chunk_id and chunk_id not in unified_map:
                 unified_map[chunk_id] = chunk
 
@@ -435,7 +439,7 @@ class UnifiedSearch:
                             documents=documents,
                         )
                         logger.debug(
-                            f"Step 7 rerank [{i+1}/{len(rerank_queries)}]: "
+                            f"Step 7 rerank [{i + 1}/{len(rerank_queries)}]: "
                             f"{perf_counter() - t_rerank:.3f}s "
                             f"({len(documents)} docs)"
                         )
@@ -660,7 +664,7 @@ class UnifiedSearch:
 
                     new_in_page = 0
                     for chunk in page:
-                        chunk_id = get_chunk_id(chunk)
+                        chunk_id = chunk_dedup_key(chunk)
                         if chunk_id and chunk_id not in seen_chunk_ids:
                             results.append(chunk)
                             seen_chunk_ids.add(chunk_id)
@@ -686,25 +690,47 @@ class UnifiedSearch:
                 # Score all collected chunks in one bulk call instead of per-page.
                 # This is the key optimization: N pages → 1 cosine round-trip.
                 if results and query_vec is not None and embedding_provider is not None:
-                    result_chunk_ids = [
-                        c["chunk_id"]
-                        for c in results
-                        if isinstance(c.get("chunk_id"), int)
-                    ]
-                    if result_chunk_ids:
+                    grouped: dict[str | None, list[dict[str, Any]]] = {}
+                    for chunk in results:
+                        repo = chunk.get("repo")
+                        repo_key = repo if isinstance(repo, str) and repo else None
+                        grouped.setdefault(repo_key, []).append(chunk)
+                    for repo_key, group in grouped.items():
+                        result_chunk_ids = [
+                            c["chunk_id"]
+                            for c in group
+                            if isinstance(c.get("chunk_id"), int)
+                        ]
+                        if not result_chunk_ids:
+                            continue
                         try:
-                            scores = await search_service.get_chunk_similarities_async(
-                                result_chunk_ids,
-                                query_vec,
-                                embedding_provider.name,
-                                embedding_provider.model,
-                            )
-                            for c in results:
-                                cid = c.get("chunk_id")
+                            if repo_key is not None and self._provider_for is not None:
+                                owned = await self._provider_for(repo_key)
+                                if owned is None:
+                                    continue
+                                scores = await owned.get_chunk_similarities_async(
+                                    result_chunk_ids,
+                                    query_vec,
+                                    embedding_provider.name,
+                                    embedding_provider.model,
+                                )
+                            else:
+                                scores = (
+                                    await search_service.get_chunk_similarities_async(
+                                        result_chunk_ids,
+                                        query_vec,
+                                        embedding_provider.name,
+                                        embedding_provider.model,
+                                    )
+                                )
+                            for chunk in group:
+                                cid = chunk.get("chunk_id")
                                 if isinstance(cid, int):
-                                    c["similarity"] = scores.get(cid, 0.0)
+                                    chunk["similarity"] = scores.get(cid, 0.0)
                         except Exception as e:
-                            logger.warning(f"Post-pagination cosine scoring failed: {e}")
+                            logger.warning(
+                                f"Post-pagination cosine scoring failed: {e}"
+                            )
 
                 logger.debug(
                     f"Found {len(results)} undiscovered chunks for symbol '{symbol}' "
@@ -767,30 +793,34 @@ class UnifiedSearch:
             )
             return chunks
 
-        # Group unexpanded chunks by file_id
-        by_file: dict[int, list[dict]] = {}
+        # file_id is per database. Group with the repo that owns it.
+        by_file: dict[tuple[str, int], list[dict]] = {}
         for c in to_expand:
             file_id = c.get("file_id")
-            if file_id is not None:
-                by_file.setdefault(file_id, []).append(c)
+            if file_id is None:
+                continue
+            repo = c.get("repo")
+            repo_key = repo if isinstance(repo, str) else ""
+            by_file.setdefault((repo_key, file_id), []).append(c)
 
         # Start with all original chunks (preserve already-expanded ones)
         expanded_chunks = list(chunks)
-        existing_ids = {get_chunk_id(c) for c in expanded_chunks}
+        existing_ids = {chunk_dedup_key(c) for c in expanded_chunks}
 
-        for file_id, file_chunks in by_file.items():
+        for (repo_key, file_id), file_chunks in by_file.items():
             # Find line range to cover (with window expansion)
             min_line = min(c.get("start_line", 0) for c in file_chunks) - window_lines
             max_line = max(c.get("end_line", 0) for c in file_chunks) + window_lines
 
-            # Use the new get_chunks_in_range method
             neighbors = await self._get_chunks_in_range(
-                file_id=file_id, start_line=max(1, min_line), end_line=max_line
+                file_id=file_id,
+                start_line=max(1, min_line),
+                end_line=max_line,
+                repo=repo_key or None,
             )
 
-            # Deduplicate by chunk_id
             for neighbor in neighbors:
-                nid = get_chunk_id(neighbor)
+                nid = chunk_dedup_key(neighbor)
                 if nid not in existing_ids:
                     expanded_chunks.append(neighbor)
                     existing_ids.add(nid)
@@ -807,18 +837,26 @@ class UnifiedSearch:
         return expanded_chunks
 
     async def _get_chunks_in_range(
-        self, file_id: int, start_line: int, end_line: int
+        self,
+        file_id: int,
+        start_line: int,
+        end_line: int,
+        repo: str | None = None,
     ) -> list[dict]:
-        """Get chunks in a line range from database.
-
-        Args:
-            file_id: ID of the file to search within
-            start_line: Start line of the range
-            end_line: End line of the range
-
-        Returns:
-            List of chunk dictionaries overlapping the range
-        """
-        # Access the database provider through db_services
+        """Get chunks in a line range from the provider that owns them."""
         provider = self._db_services.provider
-        return provider.get_chunks_in_range(file_id, start_line, end_line)
+        if repo and self._provider_for is not None:
+            owned = await self._provider_for(repo)
+            if owned is None:
+                return []
+            provider = owned
+        rows = provider.get_chunks_in_range(file_id, start_line, end_line)
+        if not repo:
+            return rows
+        stamped: list[dict] = []
+        for row in rows:
+            item = dict(row)
+            item["repo"] = repo
+            item["identity"] = f"{repo}:{get_chunk_id(item)}"
+            stamped.append(item)
+        return stamped

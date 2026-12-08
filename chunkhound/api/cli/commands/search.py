@@ -13,6 +13,8 @@ from chunkhound.database_factory import create_services
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.mcp_server.tools import search_impl
 from chunkhound.registry import configure_registry
+from chunkhound.workspace.open import classify_cli_database
+from chunkhound.workspace.orchestrator import federated_search
 
 from ..utils.rich_output import RichOutputFormatter
 
@@ -22,6 +24,20 @@ def format_path_native(path: str) -> str:
     import os
 
     return path.replace("/", os.sep) if path else path
+
+
+def _register_search_embeddings(config: Config) -> EmbeddingManager:
+    """Load the embedding provider without creating a database directory."""
+    embedding_manager = EmbeddingManager()
+    try:
+        if config.embedding:
+            provider = EmbeddingProviderFactory.create_provider(config.embedding)
+            embedding_manager.register_provider(provider, set_default=True)
+    except ValueError as e:
+        logger.debug(f"Embedding provider setup skipped: {e}")
+    except Exception as e:
+        logger.debug(f"Unexpected error setting up embedding provider: {e}")
+    return embedding_manager
 
 
 async def search_command(args: argparse.Namespace, config: Config) -> None:
@@ -34,43 +50,32 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
     # Initialize Rich output formatter
     formatter = RichOutputFormatter(verbose=args.verbose)
 
-    # Verify database exists and get paths
-    try:
-        db_path = verify_database_exists(config)  # Raw path for provider
-    except (ValueError, FileNotFoundError) as e:
-        formatter.error(str(e))
-        sys.exit(1)
+    # Catalog resolution happens before verify_database_exists, which mkdirs.
+    action = await classify_cli_database(config)
+    services = None
+    if action.kind in ("no_catalog", "open"):
+        try:
+            db_path = verify_database_exists(config)  # Raw path for provider
+        except (ValueError, FileNotFoundError) as e:
+            formatter.error(str(e))
+            sys.exit(1)
 
-    # Configure registry with the Config object (like index command does)
-    try:
-        configure_registry(config)
-    except Exception as e:
-        formatter.error(f"Failed to configure registry: {e}")
-        sys.exit(1)
+        try:
+            configure_registry(config)
+        except Exception as e:
+            formatter.error(f"Failed to configure registry: {e}")
+            sys.exit(1)
 
-    # Initialize embedding manager (exactly like MCP server)
-    embedding_manager = EmbeddingManager()
-
-    # Setup embedding provider (optional - continue if it fails)
-    try:
-        if config.embedding:
-            provider = EmbeddingProviderFactory.create_provider(config.embedding)
-            embedding_manager.register_provider(provider, set_default=True)
-    except ValueError as e:
-        # API key or configuration issue - expected for search-only usage
-        logger.debug(f"Embedding provider setup skipped: {e}")
-    except Exception as e:
-        # Unexpected error - log but continue
-        logger.debug(f"Unexpected error setting up embedding provider: {e}")
-
-    # Create services using unified factory (exactly like MCP)
-    try:
-        services = create_services(
-            db_path=db_path, config=config, embedding_manager=embedding_manager
-        )
-    except Exception as e:
-        formatter.error(f"Failed to initialize services: {e}")
-        sys.exit(1)
+        embedding_manager = _register_search_embeddings(config)
+        try:
+            services = create_services(
+                db_path=db_path, config=config, embedding_manager=embedding_manager
+            )
+        except Exception as e:
+            formatter.error(f"Failed to initialize services: {e}")
+            sys.exit(1)
+    else:
+        embedding_manager = _register_search_embeddings(config)
 
     # Determine search strategy
     force_strategy = None
@@ -80,13 +85,16 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
         force_strategy = "multi_hop"
 
     # Guard: force_strategy flags are incompatible with commit-scoped diff search
-    if force_strategy and any([
-        getattr(args, "commit_range", None),
-        getattr(args, "commit_hash", None),
-        getattr(args, "last_n_commits", None),
-    ]):
+    if force_strategy and any(
+        [
+            getattr(args, "commit_range", None),
+            getattr(args, "commit_hash", None),
+            getattr(args, "last_n_commits", None),
+        ]
+    ):
         formatter.error(
-            "--commit-range/--commit-hash/--last-n cannot be combined with --single-hop/--multi-hop."
+            "--commit-range/--commit-hash/--last-n cannot be combined with "
+            "--single-hop/--multi-hop."
         )
         sys.exit(1)
 
@@ -99,13 +107,33 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
     if args.regex and any(v for _, v in _diff_flags):
         used = ", ".join(f for f, v in _diff_flags if v)
         formatter.warning(
-            f"--regex ignores git diff flags ({used}); diff search requires semantic mode."
+            f"--regex ignores git diff flags ({used}); "
+            "diff search requires semantic mode."
         )
 
     try:
         search_type = "regex" if args.regex else "semantic"
 
-        if args.regex or not force_strategy:
+        if action.catalog is not None:
+            result_dict = await federated_search(
+                services=services,
+                embedding_manager=embedding_manager,
+                config=config,
+                search_type=search_type,
+                query=args.query,
+                path_filter=args.path_filter,
+                page_size=args.page_size,
+                offset=args.offset,
+                scope=getattr(args, "scope", None),
+                group=getattr(args, "group", None),
+                repos=getattr(args, "repos", None),
+                strategy=force_strategy,
+                vector_source=getattr(args, "vector_source", "diff"),
+                commit_range=getattr(args, "commit_range", None),
+                commit_hash=getattr(args, "commit_hash", None),
+                last_n_commits=getattr(args, "last_n_commits", None),
+            )
+        elif args.regex or not force_strategy:
             # Use unified search for regex or semantic without force_strategy
             result = await search_impl(
                 services=services,
@@ -124,7 +152,8 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
         else:
             # CLI-specific: When force_strategy is set for semantic search,
             # call the service directly to pass the force_strategy parameter.
-            # NOTE: this path bypasses search_impl, so diff injection (_inject_diff_service)
+            # NOTE: this path bypasses search_impl, so diff injection
+            # (_inject_diff_service)
             # is skipped. The guard above (line 83) blocks --force-strategy with commit
             # params to prevent silent no-diff behaviour. Tracked for follow-up.
             if not embedding_manager or not embedding_manager.list_providers():
@@ -190,8 +219,25 @@ def _format_search_results(
 
     search_type = "regex" if is_regex else "semantic"
 
+    def emit_scope() -> None:
+        repos = result.get("repos") or {}
+        skipped = repos.get("skipped") or []
+        if skipped:
+            parts: list[str] = []
+            for item in skipped:
+                if isinstance(item, dict):
+                    parts.append(f"{item.get('id')} ({item.get('reason')})")
+                else:
+                    parts.append(str(item))
+            formatter.info("Skipped: " + ", ".join(parts))
+        excluded = repos.get("excluded_spaces") or []
+        if excluded:
+            names = ", ".join(str(item) for item in excluded)
+            formatter.info(f"Excluded embedding spaces: {names}")
+
     if not results:
         formatter.info(f"No results found for {search_type} search: '{query}'")
+        emit_scope()
         return
 
     # Display header
@@ -215,18 +261,22 @@ def _format_search_results(
     formatter.info(
         f"Results: {len(results)} of {scope} (showing {start_idx}-{end_idx}{matches})"
     )
+    emit_scope()
 
     # Display each result
     for i, result_item in enumerate(results, 1):
         file_path = result_item.get("file_path", "unknown")
         # Convert to native path format for display
         native_path = format_path_native(file_path)
+        repo = result_item.get("repo")
+        if isinstance(repo, str) and repo:
+            native_path = f"{repo}:{native_path}"
         content = result_item.get("content", "")
 
         # Display result header
         formatter.info(f"\n[{offset + i}] {native_path}")
 
-        # Show similarity score when available (semantic always; regex when query scoring is active)
+        # Show similarity when present (semantic always; regex when scored)
         similarity = result_item.get("similarity")
         score = result_item.get("score")
         if score is not None:

@@ -129,8 +129,21 @@ class ChunkHoundDaemon(MCPServerBase):
                 self._socket_path = actual_address
 
                 # Write lock file so proxies can discover us.
+                # Publish the database this process already opened. A lock
+                # without db_path cannot be matched to a catalog file.
+                lock_db_path: str | None = None
+                services = self.services
+                if services is not None and services.provider is not None:
+                    published = services.provider.db_path
+                    if published is not None:
+                        lock_db_path = str(published)
+                lock_provider = self.config.database.provider
                 self._discovery.write_lock(
-                    os.getpid(), self._socket_path, auth_token=auth_token
+                    os.getpid(),
+                    self._socket_path,
+                    auth_token=auth_token,
+                    db_path=lock_db_path,
+                    provider=lock_provider,
                 )
 
                 # Signal initialization complete BEFORE post-write validation and

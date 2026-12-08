@@ -42,6 +42,13 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
+from chunkhound.core.utils.chunk_utils import file_map_key
+
+
+def _chunk_file_key(chunk: dict[str, Any]) -> str:
+    return file_map_key(chunk) or "unknown"
+
+
 # Pre-compiled regex patterns for citation processing
 _CITATION_PATTERN = re.compile(r"\[\d+\]")  # Matches [N] citations
 
@@ -77,7 +84,7 @@ class CitationManager:
             >>> len(filtered)
             2
         """
-        return [c for c in chunks if c.get("file_path") in files]
+        return [c for c in chunks if _chunk_file_key(c) in files]
 
     def build_file_reference_map(
         self, chunks: list[dict[str, Any]], files: dict[str, str]
@@ -116,11 +123,9 @@ class CitationManager:
         return {file_path: idx + 1 for idx, file_path in enumerate(sorted_files)}
 
     @staticmethod
-    def _source_annotation(
-        file_path: str, chunks: list[dict[str, Any]]
-    ) -> str:
+    def _source_annotation(file_path: str, chunks: list[dict[str, Any]]) -> str:
         """Describe historical revisions represented by one citation path."""
-        matching = [chunk for chunk in chunks if chunk.get("file_path") == file_path]
+        matching = [chunk for chunk in chunks if _chunk_file_key(chunk) == file_path]
         revisions = sorted(
             {
                 str(chunk["source_revision"])
@@ -333,7 +338,7 @@ class CitationManager:
         # Group chunks by file
         chunks_by_file: dict[str, list[dict[str, Any]]] = {}
         for chunk in chunks:
-            file_path = chunk.get("file_path", "unknown")
+            file_path = _chunk_file_key(chunk)
             if file_path not in chunks_by_file:
                 chunks_by_file[file_path] = []
             chunks_by_file[file_path].append(chunk)

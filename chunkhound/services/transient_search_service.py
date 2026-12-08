@@ -726,6 +726,7 @@ class TransientSearchService:
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Search semantically across the selected vector sources.
 
@@ -735,18 +736,21 @@ class TransientSearchService:
         if not query or not query.strip():
             raise ValueError("Search query must not be blank")
         if self._vector_source == "db":
-            return await self._original.search_semantic(
-                query=query,
-                page_size=page_size,
-                offset=offset,
-                threshold=threshold,
-                provider=provider,
-                model=model,
-                path_filter=path_filter,
-                force_strategy=force_strategy,
-                time_limit=time_limit,
-                result_limit=result_limit,
-            )
+            original_kwargs: dict[str, Any] = {
+                "query": query,
+                "page_size": page_size,
+                "offset": offset,
+                "threshold": threshold,
+                "provider": provider,
+                "model": model,
+                "path_filter": path_filter,
+                "force_strategy": force_strategy,
+                "time_limit": time_limit,
+                "result_limit": result_limit,
+            }
+            if raise_on_error:
+                original_kwargs["raise_on_error"] = True
+            return await self._original.search_semantic(**original_kwargs)
         if offset + page_size > _MAX_RESULT_WINDOW:
             raise ValueError(
                 f"offset+page_size ({offset + page_size}) exceeds the maximum "
@@ -1064,15 +1068,18 @@ class TransientSearchService:
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         if self._vector_source == "db":
-            return await self._original.search_regex_async(
-                pattern,
-                page_size=page_size,
-                offset=offset,
-                path_filter=path_filter,
-                query=query,
-            )
+            regex_kwargs: dict[str, Any] = {
+                "page_size": page_size,
+                "offset": offset,
+                "path_filter": path_filter,
+                "query": query,
+            }
+            if raise_on_error:
+                regex_kwargs["raise_on_error"] = True
+            return await self._original.search_regex_async(pattern, **regex_kwargs)
         if self._vector_source == "diff":
             return await self._search_transient_regex(
                 pattern, page_size, offset, path_filter

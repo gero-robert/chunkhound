@@ -35,6 +35,10 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
             'chunkhound search "database connection" --path-filter src/db/',
             'chunkhound search "error handling" --page-size 5 --offset 10',
             'chunkhound search "database migration" --commit-range main..HEAD',
+            'chunkhound search "auth" --scope focus',
+            'chunkhound search "auth" --scope group --group search',
+            'chunkhound search "auth" --scope repos --repos chunkhound',
+            'chunkhound search "auth" --scope all',
         ),
         notes=(
             "Pass the project directory as the positional `path` so its "
@@ -110,6 +114,33 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
 
     # Git diff / commit-range arguments
     add_git_diff_arguments(search_parser)
+
+    add_documented_argument(
+        search_parser,
+        "--scope",
+        choices=("focus", "group", "repos", "all"),
+        default=None,
+        help=(
+            "Catalog scope. Omit it to search the focus repository when "
+            "chunkhound-workspace.json is present"
+        ),
+        examples=("--scope focus", "--scope all"),
+    )
+    add_documented_argument(
+        search_parser,
+        "--group",
+        default=None,
+        help="Group name when --scope group is set",
+        examples=("--group search",),
+    )
+    add_documented_argument(
+        search_parser,
+        "--repos",
+        nargs="+",
+        default=None,
+        help="Repository ids when --scope repos is set, in request order",
+        examples=("--repos chunkhound",),
+    )
 
     # Add common arguments
     add_common_arguments(search_parser)

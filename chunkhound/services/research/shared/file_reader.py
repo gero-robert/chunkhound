@@ -11,11 +11,13 @@ The FileReader class is responsible for efficiently loading file contents while 
 token limits and ensuring code completeness for better synthesis quality.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from chunkhound.core.utils.chunk_utils import file_map_key
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.services.research.shared.chunk_range import (
     expand_to_natural_boundaries,
@@ -25,6 +27,8 @@ from chunkhound.services.research.shared.models import (
     FILE_CONTENT_TOKENS_MAX,
     TOKEN_BUDGET_PER_FILE,
 )
+
+SourceReader = Callable[[str, str], str | None]
 
 
 def resolve_source_text(provider: Any, file_path: str) -> str | None:
@@ -55,6 +59,32 @@ async def resolve_source_text_async(provider: Any, file_path: str) -> str | None
         content = await getter(file_path)
         return content if isinstance(content, str) else None
     return resolve_source_text(provider, file_path)
+
+
+def chunk_source_key(chunk: dict[str, Any]) -> str:
+    """File-map key for a chunk."""
+    return file_map_key(chunk) or ""
+
+
+def stored_source_path(chunk: dict[str, Any]) -> str:
+    """Path stored on the chunk, never the ``repo:relative`` map key."""
+    stored = chunk.get("file_path") or chunk.get("path") or ""
+    return stored if isinstance(stored, str) else ""
+
+
+async def read_stored_source(
+    provider: Any,
+    chunk: dict[str, Any],
+    source_reader: SourceReader | None,
+) -> str | None:
+    """Read one chunk's file from its repo root when the chunk names a repo."""
+    stored = stored_source_path(chunk)
+    if not stored:
+        return None
+    repo = chunk.get("repo")
+    if isinstance(repo, str) and repo and source_reader is not None:
+        return source_reader(repo, stored)
+    return await resolve_source_text_async(provider, stored)
 
 
 class BudgetedSourceExcerpt(str):
@@ -255,13 +285,19 @@ async def read_transient_sources_with_budget(
 class FileReader:
     """Handles token-budget-aware file reading for deep research."""
 
-    def __init__(self, db_services: DatabaseServices):
+    def __init__(
+        self,
+        db_services: DatabaseServices,
+        source_reader: SourceReader | None = None,
+    ):
         """Initialize file reader.
 
         Args:
             db_services: Database services bundle for accessing file paths
+            source_reader: Optional ``(repo_id, stored_path)`` reader
         """
         self._db_services = db_services
+        self._source_reader = source_reader
 
     async def read_files_with_budget(
         self,
@@ -291,11 +327,9 @@ class FileReader:
         # Group chunks by file
         files_to_chunks: dict[str, list[dict[str, Any]]] = {}
         for chunk in chunks:
-            file_path = chunk.get("file_path") or chunk.get("path", "")
-            if file_path:
-                if file_path not in files_to_chunks:
-                    files_to_chunks[file_path] = []
-                files_to_chunks[file_path].append(chunk)
+            file_key = chunk_source_key(chunk)
+            if file_key:
+                files_to_chunks.setdefault(file_key, []).append(chunk)
 
         budget_limit = max_tokens  # None means unlimited
 
@@ -304,7 +338,7 @@ class FileReader:
         total_tokens = 0
         llm = llm_manager.get_utility_provider()
 
-        for file_path, file_chunks in files_to_chunks.items():
+        for file_key, file_chunks in files_to_chunks.items():
             # Check if we've hit the overall token limit (skip if unlimited)
             if budget_limit is not None and total_tokens >= budget_limit:
                 logger.debug(
@@ -312,12 +346,13 @@ class FileReader:
                 )
                 break
 
+            stored = stored_source_path(file_chunks[0])
             try:
-                content = await resolve_source_text_async(
-                    self._db_services.provider, file_path
+                content = await read_stored_source(
+                    self._db_services.provider, file_chunks[0], self._source_reader
                 )
                 if content is None:
-                    logger.warning(f"File not found: {file_path}")
+                    logger.warning(f"File not found: {stored}")
                     continue
 
                 # Calculate token budget for this file (capped to prevent bloat)
@@ -334,14 +369,14 @@ class FileReader:
                         budget_limit is None
                         or total_tokens + estimated_tokens <= budget_limit
                     ):
-                        file_contents[file_path] = content
+                        file_contents[file_key] = content
                         total_tokens += estimated_tokens
                     else:
                         # Truncate to fit within overall limit
                         remaining_tokens = budget_limit - total_tokens
                         if remaining_tokens > 500:  # Only include if meaningful
                             chars_to_include = remaining_tokens * 4
-                            file_contents[file_path] = content[:chars_to_include]
+                            file_contents[file_key] = content[:chars_to_include]
                             total_tokens = budget_limit
                         break
                 else:
@@ -355,12 +390,12 @@ class FileReader:
 
                         # Use smart boundary detection to expand to complete functions/classes
                         expanded_start, expanded_end = expand_to_natural_boundaries(
-                            lines, start_line, end_line, chunk, file_path
+                            lines, start_line, end_line, chunk, stored
                         )
 
                         if expanded_start == 0 and expanded_end == 0:
                             logger.warning(
-                                f"Skipping chunk with invalid boundaries in {file_path}: "
+                                f"Skipping chunk with invalid boundaries in {stored}: "
                                 f"start_line={start_line}, end_line={end_line} "
                                 f"(file has {len(lines)} lines)"
                             )
@@ -385,21 +420,19 @@ class FileReader:
                         budget_limit is None
                         or total_tokens + chunk_tokens <= budget_limit
                     ):
-                        file_contents[file_path] = combined_chunks
+                        file_contents[file_key] = combined_chunks
                         total_tokens += chunk_tokens
                     else:
                         # Truncate to fit
                         remaining_tokens = budget_limit - total_tokens
                         if remaining_tokens > 500:
                             chars_to_include = remaining_tokens * 4
-                            file_contents[file_path] = combined_chunks[
-                                :chars_to_include
-                            ]
+                            file_contents[file_key] = combined_chunks[:chars_to_include]
                             total_tokens = budget_limit
                         break
 
             except Exception as e:
-                logger.warning(f"Failed to read file {file_path}: {e}")
+                logger.warning(f"Failed to read file {stored}: {e}")
                 continue
 
         # FAIL-FAST: Validate that at least some files were loaded if chunks were provided

@@ -362,6 +362,7 @@ class DatabaseProvider(Protocol):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search.
 
@@ -373,6 +374,8 @@ class DatabaseProvider(Protocol):
             offset: Starting position for pagination
             threshold: Optional similarity threshold
             path_filter: Optional relative path to limit search scope (e.g., 'src/', 'tests/')
+            raise_on_error: When True, DuckDB re-raises a search failure instead of
+                returning an empty page. Early empty results stay empty.
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -433,6 +436,7 @@ class DatabaseProvider(Protocol):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content.
 
@@ -441,6 +445,8 @@ class DatabaseProvider(Protocol):
             page_size: Number of results per page
             offset: Starting position for pagination
             path_filter: Optional relative path to limit search scope (e.g., 'src/', 'tests/')
+            raise_on_error: When True, DuckDB re-raises a search failure instead of
+                returning an empty page.
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -453,6 +459,7 @@ class DatabaseProvider(Protocol):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content (asynchronous)."""
         ...

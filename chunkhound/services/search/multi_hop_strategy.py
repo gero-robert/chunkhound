@@ -71,6 +71,7 @@ class MultiHopStrategy:
         path_filter: str | None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform dynamic multi-hop semantic search with reranking.
 
@@ -124,15 +125,19 @@ class MultiHopStrategy:
                     effective_result_limit,
                 )
             initial_limit = min(initial_limit, effective_result_limit)
-        initial_results, _ = await self._single_hop_search(
-            query=query,
-            page_size=initial_limit,
-            offset=0,
-            threshold=0.0,
-            provider=provider,
-            model=model,
-            path_filter=path_filter,
-        )
+        initial_kwargs: dict[str, Any] = {
+            "query": query,
+            "page_size": initial_limit,
+            "offset": 0,
+            "threshold": 0.0,
+            "provider": provider,
+            "model": model,
+            "path_filter": path_filter,
+        }
+        # Later hops keep their own error handling. Only the first page opts in.
+        if raise_on_error:
+            initial_kwargs["raise_on_error"] = True
+        initial_results, _ = await self._single_hop_search(**initial_kwargs)
 
         # Rerank initial results
         try:

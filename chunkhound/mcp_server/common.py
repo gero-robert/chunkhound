@@ -177,7 +177,7 @@ def validate_search_parameters(
 # not `question` (there is no MCP tool literally named "research"; that's a
 # CLI-only command, see _ANALYTICS_ACTION_ARGS in api/cli/main.py).
 _ANALYTICS_ACTION_FIELDS: dict[str, tuple[str, ...]] = {
-    "search": ("query", "commit_range", "commit_hash", "last_n_commits"),
+    "search": ("query", "commit_range", "commit_hash", "last_n_commits", "scope"),
     "code_research": ("query",),
     "websearch": ("query",),
     "fetchurl": ("url",),
@@ -201,7 +201,7 @@ async def handle_tool_call(
     scan_progress: dict | None = None,
     llm_manager: LLMManager | None = None,
     config: Any = None,
-    ensure_services: Callable[[str], Awaitable[DatabaseServices]] | None = None,
+    ensure_services: Callable[[str], Awaitable[DatabaseServices | None]] | None = None,
     analytics_recorder: Any = None,
 ) -> list[types.TextContent]:
     """Unified tool call handler for all MCP servers.

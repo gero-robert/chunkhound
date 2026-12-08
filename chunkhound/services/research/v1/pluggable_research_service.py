@@ -12,10 +12,12 @@ The service coordinates:
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from chunkhound.core.utils.chunk_utils import chunk_dedup_key
 from chunkhound.core.utils.structured_reasoning_diagnostics import (
     current_empty_failures,
     structured_reasoning_failure_key,
@@ -29,7 +31,6 @@ from chunkhound.interfaces.llm_provider import (
 from chunkhound.llm_manager import LLMManager
 from chunkhound.services import prompts
 from chunkhound.services.clustering_service import ClusterGroup
-from chunkhound.services.research.shared.chunk_dedup import get_chunk_id
 from chunkhound.services.research.shared.chunk_range import (
     expand_to_natural_boundaries,
     get_chunk_expanded_range,
@@ -103,6 +104,9 @@ class PluggableResearchService(ProgressEmitterMixin):
         progress: "TreeProgressDisplay | None" = None,
         path_filter: str | None = None,
         config: "ResearchConfig | None" = None,
+        expand_hook: Callable[[str, str | None], Awaitable[None]] | None = None,
+        close_siblings: Callable[[], Awaitable[None]] | None = None,
+        provider_for: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """Initialize pluggable research service.
 
@@ -134,7 +138,10 @@ class PluggableResearchService(ProgressEmitterMixin):
             db_services=database_services,
             embedding_manager=embedding_manager,
             config=config,
+            provider_for=provider_for,
         )
+        self._expand_hook = expand_hook
+        self._close_siblings = close_siblings
 
         # Store exploration strategy (required - pluggable algorithm for chunk discovery)
         self._exploration_strategy = exploration_strategy
@@ -271,6 +278,10 @@ class PluggableResearchService(ProgressEmitterMixin):
 
         logger.info(f"Initial search found {len(initial_chunks)} chunks")
 
+        # Expand adds at most one repo. It is not another BFS depth.
+        if self._expand_hook is not None:
+            await self._expand_hook(query, self._path_filter)
+
         # Build evidence ledger for constants context (used in exploration)
         initial_evidence = EvidenceLedger.from_chunks(initial_chunks)
         constants_context = initial_evidence.get_constants_prompt_context()
@@ -312,6 +323,11 @@ class PluggableResearchService(ProgressEmitterMixin):
             f"{exploration_stats.get('nodes_explored', 0)} nodes explored, "
             f"{exploration_stats.get('files_read', len(file_contents))} files read"
         )
+
+        # Sibling providers stay connected through explore. Drop them before
+        # synthesis so an installer can take the lease.
+        if self._close_siblings is not None:
+            await self._close_siblings()
 
         # Aggregate chunks into synthesis format
         await self._emit_event(
@@ -976,7 +992,7 @@ class PluggableResearchService(ProgressEmitterMixin):
         # Deduplicate chunks by chunk_id
         chunks_map: dict[int | str, dict[str, Any]] = {}
         for chunk in chunks:
-            chunk_id = get_chunk_id(chunk)
+            chunk_id = chunk_dedup_key(chunk)
             if chunk_id and chunk_id not in chunks_map:
                 chunks_map[chunk_id] = chunk
 
