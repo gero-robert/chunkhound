@@ -177,9 +177,7 @@ async def federated_search(
         elif _should_rerank(strategy, embedding_manager) and rows:
             await _rerank_page(embedding_manager, query, rows)
             reranked = True
-        pagination = _multi_pagination(
-            source_meta, rows, page_size, safe_offset, search_type
-        )
+        pagination = _multi_pagination(source_meta, rows, page_size, safe_offset)
         page_kind = "quota"
 
     logger.info(
@@ -208,12 +206,10 @@ async def federated_search(
 class _Source:
     def __init__(
         self,
-        provider_name: str,
         rows: list[dict[str, Any]],
         pagination: dict[str, Any],
         window: int,
     ) -> None:
-        self.provider_name = provider_name
         self.rows = rows
         self.pagination = pagination
         self.window = window
@@ -395,14 +391,7 @@ async def _search_many(
         stamped = _stamp(rows, repo.id)
         cursors[repo.id] = stamped
         included.append(repo.id)
-        source_meta.append(
-            _Source(
-                repo.provider,
-                stamped,
-                pagination,
-                k,
-            )
-        )
+        source_meta.append(_Source(stamped, pagination, k))
 
 
 async def _source_page(
@@ -706,15 +695,13 @@ def _multi_pagination(
     page: list[dict[str, Any]],
     page_size: int,
     offset: int,
-    search_type: SearchType,
 ) -> dict[str, Any]:
     all_corpus = True
     total = 0
     source_more = False
     for source in sources:
         pagination = source.pagination
-        lance_semantic = search_type == "semantic" and source.provider_name == "lancedb"
-        if lance_semantic or "total" not in pagination:
+        if "total" not in pagination:
             all_corpus = False
         else:
             total += int(pagination["total"])

@@ -107,6 +107,15 @@ def test_explicit_db_must_stay_inside_the_root(tmp_path: Path) -> None:
             catalog_path(tmp_path),
             tmp_path,
         )
+    with pytest.raises(CatalogError, match="lancedb"):
+        parse_catalog(
+            {
+                "version": 1,
+                "repos": [{"id": "repo", "root": str(root), "db": "old.lancedb"}],
+            },
+            catalog_path(tmp_path),
+            tmp_path,
+        )
 
 
 def test_omitted_db_detects_layout_without_mkdir(tmp_path: Path) -> None:
@@ -118,11 +127,9 @@ def test_omitted_db_detects_layout_without_mkdir(tmp_path: Path) -> None:
     assert not repo.db_path.parent.exists()
 
     lance = tmp_path / ".chunkhound" / "db" / "lancedb.lancedb"
-    lance.parent.mkdir(parents=True)
-    lance.write_text("", encoding="utf-8")
-    only_lance = parse_catalog(payload, catalog_path(tmp_path), tmp_path)
-    assert only_lance.repos[0].provider == "lancedb"
-    assert only_lance.repos[0].db_path == lance.resolve()
+    lance.mkdir(parents=True)
+    with pytest.raises(CatalogError, match="lancedb"):
+        parse_catalog(payload, catalog_path(tmp_path), tmp_path)
 
     chunks = tmp_path / ".chunkhound" / "db" / "chunks.db"
     chunks.write_text("", encoding="utf-8")

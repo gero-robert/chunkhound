@@ -112,10 +112,7 @@ def _paths_equal(left: object, right: Path) -> bool:
 
 
 def _database_present(repo: CatalogRepo) -> bool:
-    path = repo.db_path
-    if repo.provider == "lancedb":
-        return path.exists()
-    return path.is_file()
+    return repo.db_path.is_file()
 
 
 def _failure(repo: CatalogRepo, reason: str, detail: str | None = None) -> RepoFailure:
@@ -140,27 +137,23 @@ async def repository_access(repo: CatalogRepo) -> Access:
     recorded = lock.get("process_started_at")
     live = process_create_time(pid)
     if not _numeric(recorded) or live is None:
-        return _unverified_or_lance(repo)
+        return _unverified_owner(repo)
     if abs(float(recorded) - float(live)) > _CREATE_TOLERANCE:
         return Access("in_process")
 
     if not _paths_equal(lock.get("db_path"), repo.db_path):
-        return _unverified_or_lance(repo)
+        return _unverified_owner(repo)
 
     if _nested_blocks_forward(repo, lock):
         return Access("skip", failure=_failure(repo, "nested_catalog"))
 
     if not await _ping_lock(lock):
-        if repo.provider == "duckdb":
-            return Access("skip", failure=_failure(repo, "ping_failed"))
-        return Access("in_process")
+        return Access("skip", failure=_failure(repo, "ping_failed"))
     return Access("forward", lock=lock)
 
 
-def _unverified_or_lance(repo: CatalogRepo) -> Access:
-    if repo.provider == "duckdb":
-        return Access("skip", failure=_failure(repo, "unverified_owner"))
-    return Access("in_process")
+def _unverified_owner(repo: CatalogRepo) -> Access:
+    return Access("skip", failure=_failure(repo, "unverified_owner"))
 
 
 def _nested_blocks_forward(repo: CatalogRepo, lock: dict[str, Any]) -> bool:
@@ -289,20 +282,14 @@ def _close_lease(lease: Any) -> None:
 
 def _connect_provider(repo: CatalogRepo) -> Any:
     from chunkhound.core.config.database_config import DatabaseConfig
+    from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 
     config = DatabaseConfig(
         path=repo.db_path.parent,
-        provider=repo.provider,
-        read_only=repo.provider == "duckdb",
+        provider="duckdb",
+        read_only=True,
     )
-    if repo.provider == "duckdb":
-        from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-
-        provider: Any = DuckDBProvider(repo.db_path, repo.root, config=config)
-    else:
-        from chunkhound.providers.database.lancedb_provider import LanceDBProvider
-
-        provider = LanceDBProvider(repo.db_path, repo.root, config=config)
+    provider: Any = DuckDBProvider(repo.db_path, repo.root, config=config)
     # Registering a sibling replaces the process-wide database provider.
     provider._chunkhound_skip_shared_instances = True
     provider.connect()

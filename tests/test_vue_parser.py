@@ -376,15 +376,24 @@ function handleClick() {
         parser = VueParser()
         chunks = parser.parse_content(content)
 
-        # Should have some chunks
-        assert len(chunks) > 0
-
-        # Should have script chunks
+        # Both script sections are parsed separately, plus the template.
         script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
+        template_chunks = [
+            c for c in chunks if c.metadata.get('vue_section') == 'template'
+        ]
+        assert len(chunks) == 3
+        assert len(template_chunks) == 1
+        assert template_chunks[0].metadata['handler_expression'] == 'handleClick'
 
-        # Check that we have script chunks parsed
-        # Note: Multiple script sections are parsed separately
-        assert len(script_chunks) > 0
+        # The regular script contributes its default export; the setup
+        # script contributes handleClick and records the defineProps macro.
+        by_symbol = {c.symbol: c for c in script_chunks}
+        assert set(by_symbol) == {'export_default', 'handleClick'}
+        assert by_symbol['export_default'].metadata['vue_script_setup'] is False
+        assert "'MyComponent'" in by_symbol['export_default'].code
+        assert by_symbol['handleClick'].metadata['vue_script_setup'] is True
+        assert by_symbol['handleClick'].metadata['vue_macros'] == ['defineProps']
+        assert all(c.metadata['vue_script_lang'] == 'ts' for c in script_chunks)
 
     def test_parse_empty_sections(self):
         """Test parsing SFC with empty sections."""
@@ -433,14 +442,14 @@ const y = 2
 
         # Template should start at line 1
         template_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'template']
-        if template_chunks:
-            assert template_chunks[0].start_line >= 1
+        assert len(template_chunks) >= 1
+        assert template_chunks[0].start_line >= 1
 
         # Script chunks should start after template (line 5+)
         script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
-        if script_chunks:
-            # Script section starts at line 5, chunks should be adjusted
-            assert all(c.start_line >= 5 for c in script_chunks)
+        assert len(script_chunks) >= 1
+        # Script section starts at line 5, chunks should be adjusted
+        assert all(c.start_line >= 5 for c in script_chunks)
 
     def test_chunk_language_is_vue(self):
         """Test that all chunks have VUE language."""
@@ -457,6 +466,7 @@ const x = 1
         chunks = parser.parse_content(content)
 
         # All chunks should have Language.VUE
+        assert len(chunks) >= 2
         assert all(chunk.language == Language.VUE for chunk in chunks)
 
     def test_fixture_basic_setup(self):
@@ -493,6 +503,13 @@ const x = 1
         # Check for macro detection
         macro_chunks = [c for c in chunks if c.metadata.get('vue_macros')]
         assert len(macro_chunks) > 0
+        detected_macros = {
+            macro
+            for c in macro_chunks
+            for macro in c.metadata.get('vue_macros', [])
+        }
+        assert "defineProps" in detected_macros
+        assert "defineEmits" in detected_macros
 
     def test_fixture_with_composables(self):
         """Test parsing with_composables.vue fixture."""
@@ -508,9 +525,6 @@ const x = 1
         # Check for script chunks (composables are detected at script level)
         script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
         assert len(script_chunks) > 0
-
-        # Verify composables metadata exists in at least one chunk
-        has_composables = any(c.metadata.get('vue_composables') for c in script_chunks)
-        # It's okay if composables aren't detected in individual chunks,
-        # the important thing is the file parsed successfully
-        assert True  # Test passes if we got here
+        script_code = "\n".join(c.code for c in script_chunks)
+        assert "useUser" in script_code
+        assert "useCounter" in script_code

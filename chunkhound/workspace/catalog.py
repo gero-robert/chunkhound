@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 CATALOG_FILENAME = "chunkhound-workspace.json"
-_EXPLICIT_DB_SUFFIXES = {".db", ".duckdb"}
 _DEFAULT_DB_DIR = Path(".chunkhound") / "db"
 
 
@@ -28,7 +27,7 @@ class CatalogRepo:
     root: Path
     group: str | None
     db_path: Path
-    provider: Literal["duckdb", "lancedb"]
+    provider: Literal["duckdb"]
 
 
 @dataclass(frozen=True)
@@ -107,40 +106,30 @@ def parse_catalog(
 
 def locate_database(
     base: Path, provider: str | None = None
-) -> tuple[Path, Literal["duckdb", "lancedb"]]:
-    """Resolve a database file the way ``DatabaseConfig.get_db_path`` does.
+) -> tuple[Path, Literal["duckdb"]]:
+    """Resolve a DuckDB file the way ``DatabaseConfig.get_db_path`` does.
 
-    This never creates directories. ``provider`` None detects an existing
-    DuckDB or LanceDB file and otherwise uses the DuckDB default.
+    This never creates directories. An explicit ``.lancedb`` path, or a
+    leftover LanceDB directory with no DuckDB file, is a ``CatalogError``.
     """
     if str(base) == ":memory:":
         raise CatalogError(":memory: is not a catalog database")
+    if provider not in (None, "duckdb"):
+        raise CatalogError(
+            f"Unsupported database provider {provider!r}. "
+            "ChunkHound supports DuckDB only."
+        )
 
-    if provider == "duckdb" and base.exists() and base.is_file():
-        return base, "duckdb"
-    if provider in (None, "duckdb") and base.suffix.lower() in _EXPLICIT_DB_SUFFIXES:
-        return base, "duckdb"
-    if provider == "lancedb" or (
-        provider is None and base.suffix.lower() == ".lancedb"
-    ):
-        return base, "lancedb"
+    from chunkhound.core.config.database_config import DatabaseConfig
+    from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
-    chunks = base / "chunks.db"
-    lance = base / "lancedb.lancedb"
-    if provider == "duckdb":
-        return chunks, "duckdb"
-    if provider == "lancedb":
-        return lance, "lancedb"
-
-    if base.exists() and base.is_file():
-        return base, "duckdb"
-    if chunks.exists() and not lance.exists():
-        return chunks, "duckdb"
-    if lance.exists() and not chunks.exists():
-        return lance, "lancedb"
-    if chunks.exists():
-        return chunks, "duckdb"
-    return chunks, "duckdb"
+    try:
+        resolved = DatabaseConfig(
+            path=base, provider="duckdb", read_only=True
+        ).get_db_path(create_dirs=False)
+    except UnsupportedDatabaseError as exc:
+        raise CatalogError(str(exc)) from exc
+    return resolved, "duckdb"
 
 
 def invocation_directory(config: Any, services: Any) -> Path:
@@ -209,7 +198,7 @@ def _parse_repo(
         raise CatalogError(
             f"Workspace catalog repo {repo_id} database is outside its root: {db_path}"
         )
-    if db_provider not in ("duckdb", "lancedb"):
+    if db_provider != "duckdb":
         raise CatalogError(
             f"Workspace catalog repo {repo_id} has an unknown database provider"
         )
@@ -239,23 +228,14 @@ def _resolve_root(
 
 def _explicit_db(
     db_raw: Any, root: Path, repo_id: str
-) -> tuple[Path, Literal["duckdb", "lancedb"]]:
+) -> tuple[Path, Literal["duckdb"]]:
     if not isinstance(db_raw, str) or not db_raw.strip():
         raise CatalogError(f"Workspace catalog repo {repo_id} has an invalid db")
     if db_raw == ":memory:":
         raise CatalogError(":memory: is not a catalog database")
     raw = Path(db_raw)
     candidate = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
-    if candidate.suffix.lower() == ".lancedb":
-        return candidate, "lancedb"
-    if (
-        candidate.name == "chunks.db"
-        or candidate.suffix.lower() in _EXPLICIT_DB_SUFFIXES
-    ):
-        return candidate, "duckdb"
-    if candidate.exists() and candidate.is_file():
-        return candidate, "duckdb"
-    return locate_database(candidate, None)
+    return locate_database(candidate, "duckdb")
 
 
 def _focus_id(repos: list[CatalogRepo], invocation_dir: Path) -> str | None:
