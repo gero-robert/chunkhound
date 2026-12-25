@@ -63,7 +63,14 @@ def resolve_scope(
             raise ScopeError("scope=group does not accept repos")
         if group is None or not group.strip():
             raise ScopeError("scope=group requires a group")
-        matches = tuple(repo for repo in catalog.repos if repo.group == group)
+        member_ids = catalog.groups.get(group, ())
+        members: list[CatalogRepo] = []
+        for repo_id in member_ids:
+            repo = catalog.repo(repo_id)
+            if repo is None:
+                raise ScopeError(f"Unknown repo id in group {group}: {repo_id}")
+            members.append(repo)
+        matches = tuple(members)
         if not matches:
             raise ScopeError(f"Unknown or empty group: {group}")
         return ResolvedScope(

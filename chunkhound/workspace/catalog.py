@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +25,7 @@ class CatalogRepo:
 
     id: str
     root: Path
-    group: str | None
+    groups: tuple[str, ...]
     db_path: Path
     provider: Literal["duckdb"]
 
@@ -37,6 +37,7 @@ class WorkspaceCatalog:
     path: Path
     directory: Path
     repos: tuple[CatalogRepo, ...]
+    groups: dict[str, tuple[str, ...]]
     focus_id: str | None
 
     def repo(self, repo_id: str) -> CatalogRepo | None:
@@ -92,14 +93,22 @@ def parse_catalog(
     catalog_dir = catalog_file.parent.resolve()
     seen: set[str] = set()
     repos: list[CatalogRepo] = []
+    single_groups: list[str | None] = []
     for index, raw in enumerate(raw_repos):
-        repos.append(_parse_repo(raw, index, catalog_file, catalog_dir, seen))
+        repo, single_group = _parse_repo(raw, index, catalog_file, catalog_dir, seen)
+        repos.append(repo)
+        single_groups.append(single_group)
+    if "groups" in payload and not isinstance(payload["groups"], dict):
+        raise CatalogError("Workspace catalog groups must be an object")
+    groups = _group_membership(payload.get("groups"), repos, single_groups)
+    repos = _assign_groups(repos, groups)
 
     focus_id = _focus_id(repos, Path(invocation_dir))
     return WorkspaceCatalog(
         path=catalog_file,
         directory=Path(invocation_dir),
         repos=tuple(repos),
+        groups=groups,
         focus_id=focus_id,
     )
 
@@ -165,7 +174,7 @@ def _parse_repo(
     catalog_file: Path,
     catalog_dir: Path,
     seen: set[str],
-) -> CatalogRepo:
+) -> tuple[CatalogRepo, str | None]:
     if not isinstance(raw, dict):
         raise CatalogError(f"Workspace catalog repo {index} must be an object")
     repo_id = raw.get("id")
@@ -202,13 +211,76 @@ def _parse_repo(
         raise CatalogError(
             f"Workspace catalog repo {repo_id} has an unknown database provider"
         )
-    return CatalogRepo(
-        id=repo_id,
-        root=root,
-        group=group,
-        db_path=db_path,
-        provider=db_provider,
+    return (
+        CatalogRepo(
+            id=repo_id,
+            root=root,
+            groups=(),
+            db_path=db_path,
+            provider=db_provider,
+        ),
+        group,
     )
+
+
+def _group_membership(
+    raw_groups: Any,
+    repos: list[CatalogRepo],
+    single_groups: list[str | None],
+) -> dict[str, tuple[str, ...]]:
+    """Return each group name and its repo ids.
+
+    Ids in the ``groups`` object stay in the order written there. A repo
+    ``group`` field appends that repo when the object did not already list it.
+    """
+    repo_ids = {repo.id for repo in repos}
+    order: dict[str, list[str]] = {}
+    if raw_groups is not None:
+        if not isinstance(raw_groups, dict):
+            raise CatalogError("Workspace catalog groups must be an object")
+        for name, members in raw_groups.items():
+            if not isinstance(name, str) or not name.strip():
+                raise CatalogError(
+                    "Workspace catalog group names must be non-empty strings"
+                )
+            if name in order:
+                raise CatalogError(f"Duplicate workspace catalog group: {name}")
+            if not isinstance(members, list) or not members:
+                raise CatalogError(
+                    f"Workspace catalog group {name} must list at least one repo id"
+                )
+            seen: set[str] = set()
+            chosen: list[str] = []
+            for member in members:
+                if not isinstance(member, str) or not member.strip():
+                    raise CatalogError(
+                        f"Workspace catalog group {name} has an invalid repo id"
+                    )
+                if member in seen:
+                    raise CatalogError(f"Duplicate repo id in group {name}: {member}")
+                if member not in repo_ids:
+                    raise CatalogError(f"Unknown repo id in group {name}: {member}")
+                seen.add(member)
+                chosen.append(member)
+            order[name] = chosen
+
+    for repo, single_group in zip(repos, single_groups, strict=True):
+        if single_group is None:
+            continue
+        members = order.setdefault(single_group, [])
+        if repo.id not in members:
+            members.append(repo.id)
+    return {name: tuple(members) for name, members in order.items()}
+
+
+def _assign_groups(
+    repos: list[CatalogRepo], groups: dict[str, tuple[str, ...]]
+) -> list[CatalogRepo]:
+    assigned: list[CatalogRepo] = []
+    for repo in repos:
+        names = tuple(name for name, members in groups.items() if repo.id in members)
+        assigned.append(replace(repo, groups=names))
+    return assigned
 
 
 def _resolve_root(

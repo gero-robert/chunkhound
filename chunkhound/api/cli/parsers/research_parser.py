@@ -43,7 +43,7 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "--commit-range v2.4..HEAD",
             'chunkhound research "How does auth work?" --scope all',
             'chunkhound research "How does auth work?" --scope group --group search',
-            "chunkhound research \"How does auth work?\" "
+            'chunkhound research "How does auth work?" '
             "--scope repos --repos chunkhound",
             'chunkhound research "How does auth work?" --expand',
         ),
@@ -106,7 +106,10 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         research_parser,
         "--group",
         default=None,
-        help="Group name when --scope group is set",
+        help=(
+            "Catalog group to research. Name a key in the catalog groups object, "
+            "or a repo group field"
+        ),
         examples=("--group search",),
     )
     add_documented_argument(

@@ -130,7 +130,10 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
         search_parser,
         "--group",
         default=None,
-        help="Group name when --scope group is set",
+        help=(
+            "Catalog group to search. Name a key in the catalog groups object, "
+            "or a repo group field"
+        ),
         examples=("--group search",),
     )
     add_documented_argument(

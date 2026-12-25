@@ -235,3 +235,76 @@ def test_scope_table(tmp_path: Path) -> None:
     expanded = resolve_scope(catalog, expand=True, allow_expand=True)
     assert expanded is not None
     assert [repo.id for repo in expanded.repos] == ["a"]
+
+
+def test_groups_object_lists_members_and_allows_several_groups(tmp_path: Path) -> None:
+    roots = {name: tmp_path / name for name in ("a", "b", "c")}
+    catalog = parse_catalog(
+        {
+            "version": 1,
+            "repos": [{"id": name, "root": str(path)} for name, path in roots.items()],
+            "groups": {"checkout": ["b", "a"], "daily": ["a"]},
+        },
+        catalog_path(tmp_path),
+        tmp_path,
+    )
+    checkout = resolve_scope(catalog, scope="group", group="checkout")
+    assert checkout is not None
+    assert [repo.id for repo in checkout.repos] == ["b", "a"]
+    assert checkout.quota_id == "b"
+    daily = resolve_scope(catalog, scope="group", group="daily")
+    assert daily is not None
+    assert [repo.id for repo in daily.repos] == ["a"]
+    assert catalog.repo("a") is not None
+    assert catalog.repo("a").groups == ("checkout", "daily")
+    assert catalog.repo("b").groups == ("checkout",)
+    assert catalog.repo("c").groups == ()
+
+
+def test_repo_group_field_joins_a_groups_list(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    catalog = parse_catalog(
+        {
+            "version": 1,
+            "repos": [
+                {"id": "a", "root": str(root), "group": "app"},
+                {"id": "b", "root": str(root / "b")},
+            ],
+            "groups": {"app": ["b"]},
+        },
+        catalog_path(root),
+        root,
+    )
+    grouped = resolve_scope(catalog, scope="group", group="app")
+    assert grouped is not None
+    assert [repo.id for repo in grouped.repos] == ["b", "a"]
+
+
+def test_groups_null_is_malformed(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    base = {
+        "version": 1,
+        "repos": [{"id": "a", "root": str(root), "group": "app"}],
+    }
+    with pytest.raises(CatalogError, match="groups must be an object"):
+        parse_catalog({**base, "groups": None}, catalog_path(tmp_path), tmp_path)
+    with pytest.raises(CatalogError, match="groups must be an object"):
+        parse_catalog({**base, "groups": ["a"]}, catalog_path(tmp_path), tmp_path)
+
+
+def test_groups_object_rejects_unknown_duplicate_and_empty_members(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    base = {"version": 1, "repos": [{"id": "a", "root": str(root)}]}
+    with pytest.raises(CatalogError, match="Unknown repo id in group app: z"):
+        parse_catalog(
+            {**base, "groups": {"app": ["z"]}}, catalog_path(tmp_path), tmp_path
+        )
+    with pytest.raises(CatalogError, match="Duplicate repo id in group app: a"):
+        parse_catalog(
+            {**base, "groups": {"app": ["a", "a"]}}, catalog_path(tmp_path), tmp_path
+        )
+    with pytest.raises(CatalogError, match="must list at least one repo id"):
+        parse_catalog({**base, "groups": {"app": []}}, catalog_path(tmp_path), tmp_path)
