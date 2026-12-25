@@ -133,6 +133,31 @@ Example — project uses its own exclude list (replaces global's list at the raw
 }
 ```
 
+### Workspace catalog
+
+`.chunkhound-workspace.json` lists repositories for search and research across checkouts. It is a separate file from `.chunkhound.json` and uses the same locations, with this filename only:
+
+- When `CHUNKHOUND_GLOBAL_CONFIG_FILE` is set, the file beside that path. ChunkHound does not look in the other locations.
+- Otherwise the first file that exists:
+  - `~/.config/chunkhound/.chunkhound-workspace.json`
+  - `~/.chunkhound/.chunkhound-workspace.json`
+  - `~/.chunkhound-workspace.json`
+
+`repos` lists each `id` and an absolute `root`. `groups` names those ids in the order results are drawn. A repository may belong to several groups. A `.chunkhound-workspace.json` in the project directory adds groups. A `repos` key in that file is an error while a central file exists. When no central file exists, a project file that lists `repos` is the catalog, and a groups-only file is an error. Search and research stay on the repository that contains the current directory until you pass `--scope group --group NAME`.
+
+```json
+{
+  "version": 1,
+  "repos": [
+    {"id": "payments", "root": "/work/payments"},
+    {"id": "gateway", "root": "/work/gateway"}
+  ],
+  "groups": {
+    "checkout": ["payments", "gateway"]
+  }
+}
+```
+
 ## Configuration Precedence
 
 Settings are resolved in this order (highest priority first):

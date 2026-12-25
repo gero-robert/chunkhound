@@ -766,8 +766,8 @@ async def search_impl(
         last_n_commits: Integer shorthand — searches the last N commits reachable from HEAD (merge commits count; a value above the available history is clamped to the full history; the CLI prints a warning, MCP callers see no notice; with merged branches the range can include substantially more than N commits, up to ~100 extra in a large repository, from the merged branches or the mainline).
         vector_source: Controls search scope when commit input given. 'diff' (default) searches only changed code. 'both' merges diff and DB results. 'db' ignores commit input and searches DB only.
         strategy: Semantic search strategy. Omit it to choose by provider: multi-hop expansion with reranking when the provider can rerank, else single-hop. 'single_hop' runs one vector search with no expansion or reranking — sub-second, for callers that rerank results themselves. 'multi_hop' forces expansion with reranking; if the provider cannot rerank, the service logs a warning and uses single-hop. Cannot be combined with commit_range, commit_hash or last_n_commits unless vector_source='db'. A valid value has no effect for type='regex'; an invalid value raises.
-        scope: Catalog scope. Omit it to search the focus repository when a workspace catalog is present. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
-        group: Group name for scope='group'. A name in the catalog groups object, or a repo's group field. A repo may belong to several groups.
+        scope: Catalog scope. Omit it to search the focus repository when the central .chunkhound-workspace.json is present. A project file of the same name adds groups. A repos key in that file is an error while the central file exists, and a groups-only project file is an error when no central file exists. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
+        group: Group name for scope='group'. A name in the catalog groups object, or a repo's group field. A repo may belong to several groups. A project .chunkhound-workspace.json can add ids to those groups.
         repos: Repository ids for scope='repos', in request order
         config: Application configuration. Infrastructure only; used to find the invocation directory when no local database is open.
 
@@ -954,8 +954,8 @@ async def deep_research_impl(
         last_n_commits: Integer shorthand — researches the last N commits reachable from HEAD (merge commits count; a value above the available history is clamped to the full history; the CLI prints a warning, MCP callers see no notice; with merged branches the range can include substantially more than N commits, up to ~100 extra in a large repository, from the merged branches or the mainline).
         vector_source: Controls search scope when commit input given. 'diff' (default) researches only changed code. 'both' merges diff and DB results. 'db' ignores commit input and uses DB only.
         previous_query: Prior query for follow-up framing (optional). When set, the synthesis stage frames the answer in the prior topic's context. Does not affect which code is searched or retrieved.
-        scope: Catalog scope. Omit it to research the focus repository when a workspace catalog is present. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
-        group: Group name for scope='group'. A name in the catalog groups object, or a repo's group field. A repo may belong to several groups.
+        scope: Catalog scope. Omit it to research the focus repository when the central .chunkhound-workspace.json is present. A project file of the same name adds groups. A repos key in that file is an error while the central file exists, and a groups-only project file is an error when no central file exists. 'group' selects one group. 'repos' selects those ids. 'all' selects every catalog repository.
+        group: Group name for scope='group'. A name in the catalog groups object, or a repo's group field. A repo may belong to several groups. A project .chunkhound-workspace.json can add ids to those groups.
         repos: Repository ids for scope='repos', in request order
         expand: After the initial search, add at most one catalog repository outside the scope. Has no effect when scope='all'.
 

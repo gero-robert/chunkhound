@@ -27,6 +27,7 @@ from tests.utils import (
     SubprocessJsonRpcClient,
     create_subprocess_exec_safe,
     get_safe_subprocess_env,
+    restore_pinned_global_config,
 )
 from tests.utils.windows_compat import path_contains, windows_safe_tempdir, database_cleanup_context
 
@@ -207,7 +208,8 @@ Run the application with proper configuration.
             for key in list(mcp_env.keys()):
                 if key.startswith("CHUNKHOUND_"):
                     del mcp_env[key]
-            
+            restore_pinned_global_config(mcp_env)
+
             mcp_env.update({
                 "CHUNKHOUND_DATABASE__PATH": str(db_path),
                 "CHUNKHOUND_MCP_MODE": "1",

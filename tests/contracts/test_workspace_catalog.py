@@ -6,8 +6,11 @@ from pathlib import Path
 import pytest
 
 from chunkhound.workspace.catalog import (
+    CATALOG_FILENAME,
     CatalogError,
+    catalog_lists_repositories,
     catalog_path,
+    central_catalog_candidates,
     load_catalog,
     parse_catalog,
 )
@@ -308,3 +311,234 @@ def test_groups_object_rejects_unknown_duplicate_and_empty_members(
         )
     with pytest.raises(CatalogError, match="must list at least one repo id"):
         parse_catalog({**base, "groups": {"app": []}}, catalog_path(tmp_path), tmp_path)
+
+
+def _pin_central(
+    monkeypatch: pytest.MonkeyPatch, directory: Path, payload: dict
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    config = directory / "chunkhound.json"
+    config.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CHUNKHOUND_GLOBAL_CONFIG_FILE", str(config))
+    path = directory / CATALOG_FILENAME
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_catalog_filename_is_the_dotted_central_name() -> None:
+    assert CATALOG_FILENAME == ".chunkhound-workspace.json"
+
+
+def test_central_catalog_uses_global_config_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHUNKHOUND_GLOBAL_CONFIG_FILE", raising=False)
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def write(candidate: Path, repo_id: str) -> None:
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text(
+            json.dumps({"version": 1, "repos": [{"id": repo_id, "root": str(repo)}]}),
+            encoding="utf-8",
+        )
+
+    candidates = central_catalog_candidates(home)
+    write(candidates[-1], "home-root")
+    loaded = load_catalog(tmp_path / "work", home=home)
+    assert loaded is not None
+    assert loaded.repos[0].id == "home-root"
+
+    write(candidates[1], "dot-chunkhound")
+    loaded = load_catalog(tmp_path / "work", home=home)
+    assert loaded is not None
+    assert loaded.repos[0].id == "dot-chunkhound"
+
+    write(candidates[0], "xdg")
+    loaded = load_catalog(tmp_path / "work", home=home)
+    assert loaded is not None
+    assert loaded.repos[0].id == "xdg"
+    assert loaded.focus_id is None
+
+    inside = load_catalog(repo, home=home)
+    assert inside is not None
+    assert inside.focus_id == "xdg"
+
+
+def test_env_pin_does_not_fall_through_to_home_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    candidate = central_catalog_candidates(home)[0]
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text(
+        json.dumps({"version": 1, "repos": [{"id": "home", "root": str(repo)}]}),
+        encoding="utf-8",
+    )
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    (pinned / "chunkhound.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CHUNKHOUND_GLOBAL_CONFIG_FILE", str(pinned / "chunkhound.json"))
+    assert load_catalog(tmp_path / "work", home=home) is None
+
+
+def test_project_file_adds_groups_without_replacing_repos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payments = tmp_path / "payments"
+    gateway = tmp_path / "gateway"
+    payments.mkdir()
+    gateway.mkdir()
+    _pin_central(
+        monkeypatch,
+        tmp_path / "central",
+        {
+            "version": 1,
+            "repos": [
+                {"id": "payments", "root": str(payments)},
+                {"id": "gateway", "root": str(gateway)},
+            ],
+            "groups": {"checkout": ["payments"]},
+        },
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    catalog_path(project).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "groups": {"checkout": ["gateway", "payments"], "daily": ["payments"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_catalog(project)
+    assert loaded is not None
+    assert [repo.id for repo in loaded.repos] == ["payments", "gateway"]
+    checkout = resolve_scope(loaded, scope="group", group="checkout")
+    assert checkout is not None
+    assert [repo.id for repo in checkout.repos] == ["payments", "gateway"]
+    daily = resolve_scope(loaded, scope="group", group="daily")
+    assert daily is not None
+    assert [repo.id for repo in daily.repos] == ["payments"]
+    focused = load_catalog(payments)
+    assert focused is not None
+    assert focused.focus_id == "payments"
+
+
+def test_project_file_cannot_replace_central_repos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _pin_central(
+        monkeypatch,
+        tmp_path / "central",
+        {"version": 1, "repos": [{"id": "repo", "root": str(repo)}]},
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    catalog_path(project).write_text(
+        json.dumps({"version": 1, "repos": [{"id": "repo", "root": str(repo)}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(CatalogError, match="cannot list repos"):
+        load_catalog(project)
+
+
+def test_project_groups_need_a_central_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHUNKHOUND_GLOBAL_CONFIG_FILE", raising=False)
+    catalog_path(tmp_path).write_text(
+        json.dumps({"version": 1, "groups": {"daily": ["a"]}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(CatalogError, match="central"):
+        load_catalog(tmp_path, home=tmp_path / "empty-home")
+
+
+def test_project_catalog_is_used_when_no_central_file_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHUNKHOUND_GLOBAL_CONFIG_FILE", raising=False)
+    _write_catalog(tmp_path, [{"id": "a", "root": "."}])
+    loaded = load_catalog(tmp_path, home=tmp_path / "empty-home")
+    assert loaded is not None
+    assert loaded.repos[0].id == "a"
+
+
+def test_central_file_in_the_project_directory_is_applied_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _pin_central(
+        monkeypatch,
+        tmp_path,
+        {
+            "version": 1,
+            "repos": [{"id": "a", "root": str(repo)}],
+            "groups": {"app": ["a"]},
+        },
+    )
+    loaded = load_catalog(tmp_path)
+    assert loaded is not None
+    assert [item.id for item in loaded.repos] == ["a"]
+    assert loaded.groups["app"] == ("a",)
+
+
+def test_project_groups_reject_unknown_ids_and_non_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _pin_central(
+        monkeypatch,
+        tmp_path / "central",
+        {"version": 1, "repos": [{"id": "a", "root": str(repo)}]},
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    path = catalog_path(project)
+    path.write_text(json.dumps({"groups": {"app": ["missing"]}}), encoding="utf-8")
+    with pytest.raises(CatalogError, match="Unknown repo id in group app: missing"):
+        load_catalog(project)
+    path.write_text(json.dumps({"groups": None}), encoding="utf-8")
+    with pytest.raises(CatalogError, match="groups must be an object"):
+        load_catalog(project)
+    path.write_text(json.dumps({"version": 1}), encoding="utf-8")
+    with pytest.raises(CatalogError, match="must add a groups object"):
+        load_catalog(project)
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(CatalogError, match="Malformed"):
+        load_catalog(project)
+
+
+def test_utf8_bom_catalog_loads_and_groups_overlay_does_not_list_repos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    central = _pin_central(
+        monkeypatch,
+        tmp_path / "central",
+        {
+            "version": 1,
+            "repos": [{"id": "a", "root": str(repo)}],
+            "groups": {"app": ["a"]},
+        },
+    )
+    central.write_bytes(b"\xef\xbb\xbf" + central.read_bytes())
+    project = tmp_path / "project"
+    project.mkdir()
+    overlay = catalog_path(project)
+    overlay.write_bytes(b'\xef\xbb\xbf{"version": 1, "groups": {"daily": ["a"]}}')
+    assert catalog_lists_repositories(overlay) is False
+    loaded = load_catalog(project)
+    assert loaded is not None
+    assert loaded.groups["app"] == ("a",)
+    assert loaded.groups["daily"] == ("a",)

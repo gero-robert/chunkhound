@@ -50,6 +50,14 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         notes=(
             "`research` needs an embedding provider for reranking and an LLM provider "
             "for the answer. The configuration page explains how to set them up.",
+            "`.chunkhound-workspace.json` follows the global config locations "
+            "and lists repositories and optional `groups`. A file of the same "
+            "name in the project directory adds groups. A `repos` key there is "
+            "an error while the central file exists, and a groups-only project "
+            "file is an error when no central file exists. `--scope group "
+            "--group NAME` researches one group. Omit `--scope` to stay on the "
+            "repository that contains the current directory. Index each "
+            "repository with `chunkhound index`.",
         ),
     )
 
@@ -98,7 +106,7 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         default=None,
         help=(
             "Catalog scope. Omit it to research the focus repository when "
-            "chunkhound-workspace.json is present"
+            ".chunkhound-workspace.json is present"
         ),
         examples=("--scope focus", "--scope all"),
     )

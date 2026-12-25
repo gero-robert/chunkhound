@@ -9,11 +9,16 @@ from .subprocess_jsonrpc import (
     SubprocessJsonRpcClient,
     SubprocessJsonRpcError,
 )
-from .windows_subprocess import create_subprocess_exec_safe, get_safe_subprocess_env
+from .windows_subprocess import (
+    create_subprocess_exec_safe,
+    get_safe_subprocess_env,
+    restore_pinned_global_config,
+)
 
 __all__ = [
     "create_subprocess_exec_safe",
     "get_safe_subprocess_env",
+    "restore_pinned_global_config",
     "SubprocessJsonRpcClient",
     "McpClientError",
     "SubprocessJsonRpcError",

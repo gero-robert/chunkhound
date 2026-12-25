@@ -25,6 +25,7 @@ from tests.utils import (
     SubprocessJsonRpcClient,
     create_subprocess_exec_safe,
     get_safe_subprocess_env,
+    restore_pinned_global_config,
 )
 
 
@@ -40,6 +41,7 @@ def _make_env(project_dir: Path, *, mcp_mode: str = "1") -> dict[str, str]:
     for key in list(env.keys()):
         if key.startswith("CHUNKHOUND_"):
             del env[key]
+    restore_pinned_global_config(env)
     env["CHUNKHOUND_DAEMON_RUNTIME_DIR"] = str(project_dir / ".daemon-runtime")
     env["CHUNKHOUND_DAEMON_REGISTRY_DIR"] = str(project_dir / ".daemon-registry")
     env["CHUNKHOUND_MCP_MODE"] = mcp_mode

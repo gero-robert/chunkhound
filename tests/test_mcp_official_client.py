@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from tests.utils import SubprocessJsonRpcClient
+from tests.utils import SubprocessJsonRpcClient, restore_pinned_global_config
 
 # Try to use the official MCP client SDK
 try:
@@ -71,7 +71,8 @@ async def test_mcp_with_official_client():
         for key in list(mcp_env.keys()):
             if key.startswith("CHUNKHOUND_"):
                 del mcp_env[key]
-        
+        restore_pinned_global_config(mcp_env)
+
         mcp_env.update({
             "CHUNKHOUND_PROJECT_ROOT": str(temp_dir),
             "CHUNKHOUND_DATABASE__PATH": str(db_path),
@@ -164,6 +165,7 @@ async def test_mcp_manual_proper_protocol():
         for key in list(mcp_env.keys()):
             if key.startswith("CHUNKHOUND_"):
                 del mcp_env[key]
+        restore_pinned_global_config(mcp_env)
 
         mcp_env["CHUNKHOUND_MCP_MODE"] = "1"
 

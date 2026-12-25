@@ -115,6 +115,41 @@ chunkhound research "Which callers depend on the current request timeout?"
 chunkhound search "retry idempotency key"
 ```
 
+### Ask across a group of repositories
+
+`.chunkhound-workspace.json` follows the global config locations. When `CHUNKHOUND_GLOBAL_CONFIG_FILE` is set, the file beside that path is the only one used. Otherwise the first existing file wins: `~/.config/chunkhound/.chunkhound-workspace.json`, `~/.chunkhound/.chunkhound-workspace.json`, then `~/.chunkhound-workspace.json`. Roots are absolute paths. Index each repository with its own `chunkhound index`.
+
+```json
+{
+  "version": 1,
+  "repos": [
+    {"id": "payments", "root": "/work/payments"},
+    {"id": "gateway", "root": "/work/gateway"}
+  ],
+  "groups": {
+    "checkout": ["payments", "gateway"]
+  }
+}
+```
+
+A `.chunkhound-workspace.json` in a project directory adds groups. A `repos` key in that file is an error while a central file exists. When no central file exists, a project file that lists `repos` is the catalog, and a groups-only file is an error:
+
+```json
+{
+  "version": 1,
+  "groups": {
+    "checkout": ["sdk"]
+  }
+}
+```
+
+```bash
+chunkhound search "auth retry" --scope group --group checkout
+chunkhound research "How does checkout charge a card?" --scope group --group checkout
+```
+
+Leave `--scope` off to stay on the repository that contains the current directory.
+
 ### Understand a large PR or release
 
 ```bash
@@ -149,6 +184,7 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 
 - **Semantic code search** — find relevant code by meaning, not only exact text.
 - **Cited code research** — explain behavior across files with source citations.
+- **A named group of repositories** — the central `.chunkhound-workspace.json` lists checkouts and groups. A project file of the same name adds groups. Search and research stay on one repository until you pass `--scope group`.
 - **Git history research** — ask by last N commits, commit hash, tag, branch, or range to understand large PRs and releases.
 - **Pinpoint web research** — bring cited external docs, APIs, issues, and articles into the same workflow as local code research.
 - **Autodoc** — generate shareable docs from code-backed research.

@@ -38,7 +38,7 @@ def resolve_scope(
     if catalog is None:
         if scope is not None or group is not None or repos is not None or expand:
             raise ScopeError(
-                "scope, group, repos, and expand require chunkhound-workspace.json"
+                "scope, group, repos, and expand require .chunkhound-workspace.json"
             )
         return None
 

@@ -98,9 +98,16 @@ def clean_environment(monkeypatch):
     """Ensure tests run with a clean environment.
 
     - Unset CHUNKHOUND_* variables that can alter discovery/backends.
+    - Keep ``CHUNKHOUND_GLOBAL_CONFIG_FILE``. The session fixture points it
+      at an empty file so a test does not read the developer home config
+      or the central workspace catalog.
     - Unset common embedding API keys to avoid accidental network init.
     """
-    to_clear = [k for k in os.environ.keys() if k.startswith("CHUNKHOUND_")]
+    to_clear = [
+        k
+        for k in os.environ.keys()
+        if k.startswith("CHUNKHOUND_") and k != "CHUNKHOUND_GLOBAL_CONFIG_FILE"
+    ]
     to_clear += [
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",

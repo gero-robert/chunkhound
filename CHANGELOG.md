@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Breaking Changes
 
 ### Added
+- **`.chunkhound-workspace.json` searches and researches a named group of repositories.** The file follows the global config locations. When `CHUNKHOUND_GLOBAL_CONFIG_FILE` is set, ChunkHound reads `.chunkhound-workspace.json` beside that file and does not look further. Otherwise the first existing file wins: `~/.config/chunkhound/.chunkhound-workspace.json`, `~/.chunkhound/.chunkhound-workspace.json`, then `~/.chunkhound-workspace.json`. `repos` lists each repository's `id` and absolute `root`. `groups` names a set of those ids, in the order results are drawn, and one repository may belong to several groups. A `.chunkhound-workspace.json` in the project directory adds groups. A `repos` key in that project file is an error while a central file exists. When no central file exists, a project file that lists `repos` is the catalog, and a groups-only project file is an error. `chunkhound search "auth" --scope group --group checkout` and the same flags on `research` use that set. Leave `--scope` off to stay on the repository that contains the current directory. A repository may still set a single `group` field in the central file, which adds it to that group. Index each repository with its own `chunkhound index`. `--commit-range`, `--commit-hash`, and `--last-n` still apply to one repository. A `groups` value that is not an object, including `null`, makes the catalog fail to load.
 
 ### Changed
 

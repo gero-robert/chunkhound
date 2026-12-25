@@ -4,7 +4,10 @@
 import os
 import subprocess
 
-from tests.utils.windows_subprocess import get_safe_subprocess_env
+from tests.utils.windows_subprocess import (
+    get_safe_subprocess_env,
+    restore_pinned_global_config,
+)
 
 
 class TestSearchCLIArguments:
@@ -73,7 +76,7 @@ class TestSearchCLIArguments:
                 "UV_CACHE_DIR": str(tmp_path / ".uv-cache"),
             }
         )
-        env = get_safe_subprocess_env(env)
+        env = get_safe_subprocess_env(restore_pinned_global_config(env))
 
         index_result = subprocess.run(
             ["uv", "run", "chunkhound", "index", str(tmp_path), "--no-embeddings"],

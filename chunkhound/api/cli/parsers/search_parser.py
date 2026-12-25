@@ -46,6 +46,14 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "0 results, so verify with a regex search first.",
             "`--regex` ignores git diff flags (`--last-n`, `--commit-range`, "
             "`--commit-hash`). For diff-scoped search, use semantic search (default).",
+            "`.chunkhound-workspace.json` follows the global config locations "
+            "and lists repositories and optional `groups`. A file of the same "
+            "name in the project directory adds groups. A `repos` key there is "
+            "an error while the central file exists, and a groups-only project "
+            "file is an error when no central file exists. `--scope group "
+            "--group NAME` searches one group. Omit `--scope` to stay on the "
+            "repository that contains the current directory. Index each "
+            "repository with `chunkhound index`.",
         ),
     )
 
@@ -122,7 +130,7 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
         default=None,
         help=(
             "Catalog scope. Omit it to search the focus repository when "
-            "chunkhound-workspace.json is present"
+            ".chunkhound-workspace.json is present"
         ),
         examples=("--scope focus", "--scope all"),
     )

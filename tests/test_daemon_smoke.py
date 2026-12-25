@@ -36,6 +36,7 @@ from tests.utils import (
     SubprocessJsonRpcClient,
     create_subprocess_exec_safe,
     get_safe_subprocess_env,
+    restore_pinned_global_config,
 )
 
 
@@ -85,6 +86,7 @@ def _make_env(
     for key in list(env.keys()):
         if key.startswith("CHUNKHOUND_"):
             del env[key]
+    restore_pinned_global_config(env)
     env["CHUNKHOUND_MCP_MODE"] = "1"
     if runtime_dir is not None:
         runtime_dir.mkdir(parents=True, exist_ok=True)

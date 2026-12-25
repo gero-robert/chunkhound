@@ -14,6 +14,7 @@ from chunkhound.workspace.catalog import (
     CATALOG_FILENAME,
     CatalogRepo,
     WorkspaceCatalog,
+    catalog_lists_repositories,
     configured_database_file,
     invocation_directory,
     load_catalog,
@@ -157,12 +158,13 @@ def _unverified_owner(repo: CatalogRepo) -> Access:
 
 
 def _nested_blocks_forward(repo: CatalogRepo, lock: dict[str, Any]) -> bool:
-    """A catalog beside this root must not widen a forwarded read.
+    """A repository catalog beside this root must not widen a forwarded read.
 
+    A project file that only adds groups does not select a database.
     The daemon whose project directory is this root, and whose lock names
     this database, already owns the file. That catalog is not nested.
     """
-    if not (repo.root / CATALOG_FILENAME).is_file():
+    if not catalog_lists_repositories(repo.root / CATALOG_FILENAME):
         return False
     return not (
         _paths_equal(lock.get("project_dir"), repo.root)

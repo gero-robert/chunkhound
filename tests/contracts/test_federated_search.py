@@ -383,9 +383,10 @@ def test_two_repo_quota_offset_and_rerank_keep_the_set(tmp_path: Path) -> None:
     block0 = _run(**common, page_size=10)
     block1 = _run(**common, page_size=10, offset=10)
     window = _run(**common, page_size=10, offset=5)
-    assert _ids(window["results"]) == _ids(block0["results"])[5:] + _ids(
-        block1["results"]
-    )[:5]
+    assert (
+        _ids(window["results"])
+        == _ids(block0["results"])[5:] + _ids(block1["results"])[:5]
+    )
     assert window["pagination"]["offset"] == 5
     assert window["pagination"]["total"] == block0["pagination"]["total"]
     assert "total" in window["pagination"]
@@ -1359,3 +1360,58 @@ def _index_existing(root: Path) -> None:
         )
     finally:
         db.disconnect()
+
+
+def test_project_groups_file_does_not_block_a_forwarded_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A groups overlay at a repo root is not a nested catalog."""
+    from chunkhound.daemon.discovery import DaemonDiscovery
+    from chunkhound.workspace.catalog import CatalogRepo
+    from chunkhound.workspace.open import repository_access
+    from tests.helpers.daemon_test_helpers import runtime_dir_env
+
+    root = tmp_path / "repo"
+    db = root / ".chunkhound" / "db" / "chunks.db"
+    db.parent.mkdir(parents=True)
+    db.write_text("", encoding="utf-8")
+    overlay = root / ".chunkhound-workspace.json"
+    overlay.write_text(
+        json.dumps({"version": 1, "groups": {"daily": ["repo"]}}),
+        encoding="utf-8",
+    )
+    repo = CatalogRepo(
+        id="repo",
+        root=root.resolve(),
+        groups=("daily",),
+        db_path=db.resolve(),
+        provider="duckdb",
+    )
+
+    async def ping(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr("chunkhound.daemon.ipc.authenticated_ping", ping)
+    with runtime_dir_env(tmp_path / "runtime"):
+        discovery = DaemonDiscovery(root)
+        discovery.write_lock(
+            os.getpid(),
+            "tcp:127.0.0.1:9",
+            db_path=str(db.resolve()),
+            provider="duckdb",
+        )
+        lock_path = discovery.get_lock_path()
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        lock["project_dir"] = str((tmp_path / "other").resolve())
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        access = asyncio.run(repository_access(repo))
+        assert access.mode == "forward"
+
+        overlay.write_text(
+            json.dumps({"version": 1, "repos": [{"id": "repo", "root": "."}]}),
+            encoding="utf-8",
+        )
+        blocked = asyncio.run(repository_access(repo))
+    assert blocked.mode == "skip"
+    assert blocked.failure is not None
+    assert blocked.failure.reason == "nested_catalog"
